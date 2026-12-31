@@ -7575,6 +7575,59 @@ function parenOperandLimit(text, mm, from, bound, ctx, otherShell, lastRedirect)
   return bound;
 }
 
+// --- #5331 : le filtre qui finit une substitution de processus ------------------
+//
+// Mesure du 31/12 (310 839 commandes reelles de la flotte sur 7 jours, relues par
+// `main` et par cette branche) : la comparaison des NOMS de deux fichiers,
+// `diff <(sed 's/=.*//' a/.env | sort) <(sed 's/=.*//' b/.env | sort)`, passait
+// sur `main` et etait refusee ici. `sort`, ajoute le 30/12, prenait pour operande
+// la substitution ecrite APRES la `)` qui le ferme -- celle de la commande
+// exterieure. C'est la forme conseillee : elle ne montre aucune valeur.
+//
+// Regle : un des programmes ajoutes le 30/12, nourri par un tube et ferme par une
+// `)`, n'a pas pour operandes les `<( ... )` qui suivent cette `)`. Leur contenu
+// n'est pas perdu : un verbe d'affichage qui s'y trouve est lu pour lui-meme
+// (`diff <(a | sort) <(sort b/.env)` reste refuse). Ce qui n'est pas dans une
+// substitution reste dans le segment (`comm <(a | sort) b/.env` reste refuse).
+//
+// Bornes -- rien de ce que `main` refuse n'est leve :
+//   - les programmes ajoutes seulement : `cat <(a | head) <(sed ... .env)` garde
+//     le verdict de `main` ;
+//   - derriere un TUBE seulement : le segment du verbe precedent s'y arretait deja
+//     sur `main`. Ouvert par la `(` (`cat <(sort a) <(sed ... .env)`), le filtre
+//     coupe le segment de `cat`, que `main` lisait jusqu'au bout : inchange ;
+//   - lexer Bash, hors d'une chaine, sans `<#` ni zone d'un autre lexer.
+// Rend { close, tail } (la `)` qui ferme, le debut du reste du segment), ou null.
+const PIPE_FILTER_RE = /^(?:tac|od|xxd|base64|sort|shuf|dd)$/;
+function pipeFilterTail(text, mm, from, bound) {
+  if (mm[0][0] !== "|" || !PIPE_FILTER_RE.test(matchedVerbName(mm[0]))) return null;
+  let close = from;
+  while (close < bound && text[close] !== ")") {
+    if (!PAREN_REGION_CHAR_RE.test(text[close])) return null;
+    close += 1;
+  }
+  if (close >= bound) return null;
+  let tail = close + 1;
+  for (;;) {
+    let i = tail;
+    while (i < bound && (text[i] === " " || text[i] === "\t")) i += 1;
+    if (i + 1 >= bound || text[i] !== "<" || text[i + 1] !== "(") break;
+    let depth = 1;
+    i += 2;
+    while (i < bound && depth > 0) {
+      const c = text[i];
+      if (c === "\\") { i += 2; continue; }
+      if (c === "'" || c === '"' || c === "`") { i = bashSkipQuoted(text, i); continue; }
+      if (c === "(") depth += 1;
+      else if (c === ")") depth -= 1;
+      i += 1;
+    }
+    tail = Math.min(i, bound); // non fermee avant la borne : le reste est dedans
+    if (depth > 0) break;
+  }
+  return tail > close + 1 ? { close, tail } : null;
+}
+
 // --- #5809 : les redirections d'une commande composee alimentent ses verbes ---
 //
 // Constat (issue #5809, mesure du 26/12 sur ce siege, vrai hook, charge
@@ -8162,6 +8215,8 @@ function scanCommandText(text, tool, depth) {
   // la coupe du segment d'un verbe ouvert par une `(` ne s'y applique pas.
   // La recherche est faite UNE fois par texte (le cout resterait lineaire).
   const otherShell = OTHER_SHELL_RE.test(text);
+  // Un `<#` dans le texte : `segmentEnd` ne ferme pas un segment sur un `|` du bloc.
+  const blockMark = text.indexOf("<#") !== -1;
   // Derniere redirection du texte (-1 : aucune) : la coupe #5331 ne
   // s'applique pas a un verbe place avant elle.
   let lastRedirect = -1;
@@ -8254,9 +8309,24 @@ function scanCommandText(text, tool, depth) {
     // (#5288), le segment est lu ENTIER (fail closed) : la coupe #5331 ne
     // s'y'applique pas.
     const segmentBound = inUnclosed ? bound : Math.min(bound, parenBound);
+    // #5331 : filtre qui finit une substitution de processus (pipeFilterTail).
+    // Ses operandes propres sont lus, puis le reste du segment apres les
+    // `<( ... )` de la commande exterieure.
+    let segmentFrom = from;
+    if (tool === "Bash" && !str && !ctx.noComments && !ctx.psQuotes && !otherShell && !blockMark) {
+      const cut = pipeFilterTail(text, mm, from, segmentBound);
+      if (cut) {
+        const own = scanSegment(
+          text, from, cwdBefore(cds, mm.index), ctx, mm.index, cut.close, false, undefined, undefined, dquoteSpans
+        );
+        if (own.hit) return { hit: own.hit, doubtful: false };
+        if (own.doubtful) doubtful = true;
+        segmentFrom = cut.tail;
+      }
+    }
     const res = scanSegment(
       text,
-      from,
+      segmentFrom,
       cwdBefore(cds, mm.index),
       ctx,
       mm.index,

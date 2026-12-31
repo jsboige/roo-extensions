@@ -3286,6 +3286,51 @@ for (const command of D5331_OPTIONS_DENY) {
 for (const command of ["env -u cat ls .env", "xargs -n 1 ls .env", "xargs -rn1 grep -c x .env", "xargs -I FILE cp FILE .env"]) {
   pass("#5331 options, rien n'est affiche : " + command, "Bash", { command });
 }
+// Comparer les NOMS de deux fichiers (mesure du 31/12 sur les commandes reelles
+// de la flotte) : `sort`, ajoute le 30/12, prenait pour operande la substitution
+// ecrite APRES la `)` qui le ferme. Aucune de ces formes ne montre une valeur.
+const D5331_NAMES_PASS = [
+  "diff <(sed 's/=.*//' a/.env | sort) <(sed 's/=.*//' b/.env | sort)",
+  "diff <(sed -E 's/=.*//' a/.env | sort) <(sed -E 's/=.*//' b/.env | sort) | head",
+  "diff <(cut -d= -f1 a/.env | sort -u) <(cut -d= -f1 b/.env | sort -u)",
+  "comm -23 <(cut -d= -f1 a/.env | sort) <(cut -d= -f1 b/.env | sort)",
+  "diff <(grep -oE '^[A-Z_]+' a/.env | LC_ALL=C sort) <(grep -oE '^[A-Z_]+' b/.env | LC_ALL=C sort)",
+  "paste <(cut -d= -f1 a/.env | sort) <(cut -d= -f1 b/.env | sort) <(cut -d= -f1 c/.env | sort)",
+];
+for (const command of D5331_NAMES_PASS) {
+  pass("#5331 noms compares, rien n'est affiche : " + command, "Bash", { command });
+}
+// Ce que la regle ne leve pas : une lecture dans la substitution, un operande de
+// la commande exterieure, une redirection, et ce que `main` refusait deja.
+const D5331_NAMES_DENY = [
+  "diff <(sort a/.env) <(sort b/.env)",
+  "diff <(cut -d= -f1 a/.env | sort) <(sort b/.env)",
+  "diff <(echo x | sort) <(cat b/.env)",
+  "comm -3 <(cut -d= -f1 a/.env | sort) b/.env",
+  "comm -3 <(echo x | sort) <(echo y) b/.env",
+  "diff <(echo x | sort a/.env) <(echo y | sort)",
+  "cat <(echo x | sort) .env",
+  "cat <(echo x | sort) <(echo y) < .env",
+  "cat <(sort x.txt) <(sed 's/=.*//' .env)",
+  "cat <(echo x | head) <(sed 's/=.*//' .env)",
+];
+for (const command of D5331_NAMES_DENY) {
+  deny("#5331 filtre en fin de substitution : " + command, "Bash", { command });
+}
+// Un mutant par borne : sans elle, un temoin de refus passe.
+const D5331_NAMES_MUTANTS = [
+  ["tube", 'mm[0][0] !== "|" || ', "", "cat <(sort x.txt) <(sed 's/=.*//' .env)"],
+  ["programmes", "!PIPE_FILTER_RE.test(matchedVerbName(mm[0]))", "false", "cat <(echo x | head) <(sed 's/=.*//' .env)"],
+  ["operande-propre", "if (own.hit) return { hit: own.hit, doubtful: false };", "", "diff <(echo x | sort a/.env) <(echo y | sort)"],
+  ["reste", "segmentFrom = cut.tail;", "segmentFrom = segmentBound;", "comm -3 <(echo x | sort) <(echo y) b/.env"],
+];
+for (const [name, from, to, command] of D5331_NAMES_MUTANTS) {
+  check(
+    "#5331 mutant filtre-" + name + " laisse passer : " + command,
+    verdictOn(mutantHook("5331-filtre-" + name, from, to), "Bash", { command }) === 0,
+    "witness is not discriminating: denied on the mutant too"
+  );
+}
 // Les 13 chaines : la chaine tient le verbe, le shell ne lit rien (temoin du
 // 30/12, PowerShell 5.1 et 7 : rien n'est affiche, la sentinelle est
 // absente). Elles etaient refusees a tort (point 3 de la decision).
@@ -8813,6 +8858,7 @@ timed("#5331 : 2000 x 'cat \"$(…)\" a.txt ' (60 Ko), sans cible", "Bash", { co
 timed("#5331 : 2000 x '{ cat a.txt; } < \"a b/notes.txt\" ' (66 Ko), sans cible", "Bash", { command: '{ cat a.txt; } < "a b/notes.txt" '.repeat(2000) }, 0);
 timed("#5331 : 1999 x '{ cat a.txt; } < \"a b/notes.txt\" ' puis la cible (66 Ko), cible a la derniere", "Bash", { command: '{ cat a.txt; } < "a b/notes.txt" '.repeat(1999) + "{ cat; } < \"a b/" + K5331 + "\"" }, 2);
 timed("#5331 : 200 x 'cat \"$(…)\" a.txt ' puis la cible (6 Ko), cible a la derniere", "Bash", { command: ("cat " + SMALL5331 + " a.txt ").repeat(200) + "cat " + SMALL5331 + " " + K5331 }, 2);
+timed("#5331 : 3000 x 'diff <(cut x | sort) <(cut y | sort); ' (110 Ko), sans cible", "Bash", { command: "diff <(cut x | sort) <(cut y | sort); ".repeat(3000) }, 0);
 timed("#5331 : 1999 x 'cat \"$(…)\" a.txt ' puis la cible, mention de cmd (60 Ko)", "Bash", { command: ("cat " + SMALL5331 + " a.txt ").repeat(1999) + "cat " + SMALL5331 + " " + K5331 + " # cmd" }, 2);
 
 console.log(

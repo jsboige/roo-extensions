@@ -3442,3 +3442,27 @@ d'ai-01, `sort .env` compté sous Bash, où il lit). **Aucun** changement d'outi
 verdict.
 
 **Suite.** 4 139 assertions, ALL GREEN.
+
+### Le 31/12 : rejeu sur les commandes réelles de la flotte
+
+Les 310 839 commandes Bash et PowerShell de sept jours, lues dans le store, repassées par `main` et
+par cette branche : **deux** changent de verdict, toutes deux de passe à refus.
+
+- `base64 <cible> | base64 -d` **affiche** le fichier : le refus est juste.
+- `diff <(sed 's/=.*//' a/<cible> | sort) <(sed 's/=.*//' b/<cible> | sort)` compare les **noms** de
+  deux fichiers et ne montre aucune valeur : le refus était faux. `sort` prenait pour opérande la
+  substitution écrite **après** la `)` qui le ferme.
+
+**La règle.** Un programme ajouté le 30/12, nourri par un tube et fermé par une `)`, n'a pas pour
+opérandes les `<( … )` qui suivent (`pipeFilterTail`). Restent refusés : `sort <cible>` dans une
+substitution, un opérande de la commande extérieure (`comm <(… | sort) <cible>`), une redirection, et
+tout ce que `main` refusait (`cat <(… | head) <(sed … <cible>)`).
+
+**Reste refusé à tort**, comme `cat <(sed … <cible>)` sur `main` : `sort <(sed 's/=.*//' <cible>)`. La
+forme `sed 's/=.*//' <cible> | sort` passe.
+
+**Tirage** : 20 000 commandes fabriquées avec ces formes. Aucune que `main` refusait ne passe ;
+1 543 refus de la version précédente sont levés, dont 500 exécutés dans Bash :
+99 montrent une valeur, **toutes** par une partie que la règle ne touche pas (`&& sed 1p <cible>`)
+et que `main` laisse passer. **Limite, comme sur `main`** : une substitution qui affiche, écrite après
+une première qui contient un tube, passe — `head <(cat x | tac) <(sed 's/)//' <cible>)`.
