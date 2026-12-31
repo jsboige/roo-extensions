@@ -130,8 +130,12 @@ class CollectConfigTest(unittest.TestCase):
         # an absent key stays absent (absence is itself the drift signal).
         self.assertIs(config["flags"]["syncClaudeAiSkills"], False)
         self.assertNotIn("syncClaudeAiPlugins", config["flags"])
-        self.assertNotIn("hooks", config)
         self.assertNotIn("modelSettings", config)
+        # #6033 : les hooks sont publies (event / matcher / noms de scripts).
+        self.assertEqual(
+            config["hooks"],
+            [{"event": "PreToolUse", "matcher": "", "scripts": ["specific.js"]}],
+        )
 
     def test_missing_files_yield_absence_not_error(self):
         config = config_view.collect_config(
@@ -141,6 +145,146 @@ class CollectConfigTest(unittest.TestCase):
         self.assertEqual(config["mcpServers"], [])
         self.assertEqual(config["env"], {})
         self.assertIsNone(config["model"])
+
+
+class HooksPublicationTest(unittest.TestCase):
+    """#6033 : les hooks sortent comme (event, matcher, noms de scripts).
+
+    Jamais la commande brute : elle porte le chemin local du siege, et un siege
+    peut cabler ce qu'il veut. Un nom de fichier n'est pas une valeur.
+    """
+
+    SETTINGS = {
+        "hooks": {
+            "__hooks_semantics__": "ENSURE-add only (#4258): not a hook list",
+            "PreToolUse": [
+                {"hooks": [{"type": "command",
+                            "command": 'node "D:/repo/scripts/hooks/echo-loop-counter.js"'}]},
+                {"matcher": "Bash",
+                 "hooks": [{"type": "command",
+                            "command": 'node "D:/repo/scripts/hooks/guard-bash-composite.js"'}]},
+                {"matcher": "*",
+                 "hooks": [{"type": "command",
+                            "command": 'node "D:/repo/scripts/hooks/user-words-journal.js"'}]},
+            ],
+            "SessionStart": [
+                {"hooks": [{"type": "command",
+                            "command": 'node "D:/repo/scripts/hooks/user-words-journal.js"'},
+                           {"type": "command",
+                            "command": 'node "D:/repo/scripts/hooks/condensation-loop.js"'}]},
+            ],
+            "Stop": [
+                {"hooks": [{"type": "prompt", "prompt": "remember the user words"}]},
+            ],
+        },
+    }
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = self._tmp.name
+        self.claude_json = os.path.join(self.root, "claude.json")
+        self.settings = os.path.join(self.root, "settings.json")
+        with open(self.claude_json, "w", encoding="utf-8") as handle:
+            json.dump(CLAUDE_JSON, handle)
+        with open(self.settings, "w", encoding="utf-8") as handle:
+            json.dump(self.SETTINGS, handle)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _hooks(self):
+        return config_view.collect_config(self.claude_json, self.settings)["hooks"]
+
+    def test_only_names_are_published(self):
+        hooks = self._hooks()
+        self.assertEqual(
+            hooks,
+            [
+                {"event": "PreToolUse", "matcher": "",
+                 "scripts": ["echo-loop-counter.js"]},
+                {"event": "PreToolUse", "matcher": "Bash",
+                 "scripts": ["guard-bash-composite.js"]},
+                {"event": "PreToolUse", "matcher": "",
+                 "scripts": ["user-words-journal.js"]},
+                {"event": "SessionStart", "matcher": "",
+                 "scripts": ["condensation-loop.js", "user-words-journal.js"]},
+                {"event": "Stop", "matcher": "", "scripts": []},
+            ],
+        )
+
+    def test_the_raw_command_never_leaves_the_seat(self):
+        joined = json.dumps(self._hooks())
+        for forbidden in ("node ", "D:/repo", "D:\\repo", "command", "prompt",
+                          "remember the user words"):
+            self.assertNotIn(forbidden, joined)
+
+    def test_the_semantics_note_is_not_a_hook(self):
+        events = [entry["event"] for entry in self._hooks()]
+        self.assertNotIn("__hooks_semantics__", events)
+
+    def test_settings_without_hooks_section_yields_an_empty_list(self):
+        with open(self.settings, "w", encoding="utf-8") as handle:
+            json.dump({"env": {}}, handle)
+        self.assertEqual(self._hooks(), [])
+
+    def test_unreadable_settings_leave_hooks_unmeasured(self):
+        """A settings.json that cannot be read is NOT "no hook wired": the
+        section is absent so the reader reports the hooks NOT MEASURED
+        instead of claiming every canonical hook missing."""
+        config = config_view.collect_config(
+            self.claude_json, os.path.join(self.root, "nope.json")
+        )
+        self.assertNotIn("hooks", config)
+
+    def test_basenames_are_lowercased_and_folded(self):
+        """The deployer compares commands lower-cased: an upper-case script
+        is the same hook, never a missing one."""
+        with open(self.settings, "w", encoding="utf-8") as handle:
+            json.dump({"hooks": {"PreToolUse": [{"hooks": [
+                {"type": "command",
+                 "command": 'node "D:/repo/GUARD-BASH-COMPOSITE.JS"'}
+            ]}]}}, handle)
+        self.assertEqual(
+            self._hooks(),
+            [{"event": "PreToolUse", "matcher": "",
+              "scripts": ["guard-bash-composite.js"]}],
+        )
+
+    def test_a_lone_object_is_one_entry_not_a_malformed_section(self):
+        """The deployer wraps both hook levels in @(...): a single object is
+        a one-entry hook, not nothing — dropping it would report a hook the
+        deployment never re-adds as missing."""
+        with open(self.settings, "w", encoding="utf-8") as handle:
+            json.dump({"hooks": {"PreToolUse": {
+                "matcher": "Bash",
+                "hooks": {"type": "command",
+                          "command": 'node "D:/repo/scripts/hooks/guard-bash-composite.js"'},
+            }}}, handle)
+        self.assertEqual(
+            self._hooks(),
+            [{"event": "PreToolUse", "matcher": "Bash",
+              "scripts": ["guard-bash-composite.js"]}],
+        )
+
+    def test_a_matcher_or_event_outside_the_alphabet_is_not_copied(self):
+        """The matcher is display-only, never judged: a value that is not a
+        tool-name pattern (a path, a sentence) is replaced by a placeholder,
+        and an event key that is not an identifier is dropped."""
+        with open(self.settings, "w", encoding="utf-8") as handle:
+            json.dump({"hooks": {
+                "PreToolUse": [{"matcher": "C:\\Users\\jsboi\\tok",
+                                "hooks": [{"type": "command",
+                                           "command": 'node "D:/repo/a.js"'}]}],
+                "C:\\Users\\jsboi\\evil": [{"hooks": [
+                    {"type": "command", "command": 'node "D:/repo/b.js"'}]}],
+            }}, handle)
+        hooks = self._hooks()
+        self.assertEqual(
+            hooks,
+            [{"event": "PreToolUse", "matcher": config_view.MATCHER_OTHER,
+              "scripts": ["a.js"]}],
+        )
+        self.assertNotIn("jsboi", json.dumps(hooks))
 
 
 class MainTest(unittest.TestCase):
@@ -186,7 +330,7 @@ class MainTest(unittest.TestCase):
         self.assertEqual(len(names), 1)
         with open(os.path.join(target_dir, names[0]), "r", encoding="utf-8") as handle:
             payload = json.load(handle)
-        self.assertEqual(payload["schemaVersion"], "1.0.0")
+        self.assertEqual(payload["schemaVersion"], "1.1.0")
         self.assertIn("ANTHROPIC_DEFAULT_OPUS_MODEL", payload["config"]["env"])
         self.assertNotIn("ANTHROPIC_CUSTOM_HEADERS", payload["config"]["env"])
 

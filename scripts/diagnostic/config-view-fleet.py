@@ -5,7 +5,8 @@
 Each seat publishes, on its own cadence (hourly by default, installer
 ``install-config-view-publisher-schtask.ps1``), ``<shared>/config-view/
 <machine>.json`` (producer: config-view.py — whitelist-masked: mcp server
-names, allow-listed settings env keys, permissions, identity keys, flags).
+names, allow-listed settings env keys, permissions, identity keys, flags,
+wired hooks as event / matcher / script names).
 This reader prints ONE table, one line per expected machine:
 
     MACHINE          ETAT        FRAICHEUR  MCP  DERIVE
@@ -37,6 +38,29 @@ healthy one). Judged keys:
   When the template is unreadable the key falls back to consensus equality and
   the JSON reports it (``summary.denyJudgedBy``): a missing canon is never read
   silently as "no drift";
+* ``hooks`` — judged by INCLUSION of the canonical hook list of the SAME
+  template (#6033: a guard merged but not deployed on a seat must show within
+  the hour). A canonical hook is an (event, script) pair; a seat MISSING one
+  drifts, a seat holding an EXTRA local hook does not — same rule and same
+  reason as ``permissions.deny``: the deployment only ever adds canon.
+  The pair is the (event, script basename), case-folded: the deployer
+  ``Ensure-FleetHooks`` (Deploy-GlobalConfig.ps1) decides coverage per EVENT
+  and ignores the matcher — a seat already running the command under another
+  matcher is not given a second copy — so judging the matcher here would
+  demand a state the deployment refuses to produce, i.e. a drift it can never
+  repair. The deployer compares the WHOLE command signature, the reader only
+  the script basename (only names leave a seat, #6033 condition 6): they
+  agree on every command the deployment writes, not on a hand-wired
+  same-named script run from another path, interpreter or arguments.
+  Hooks are never consensus-judged (hook sets legitimately vary per seat), so
+  when the template is unreadable they are not judged at all and the JSON
+  reports it (``summary.hooksJudgedBy``); without a witness quorum the label
+  says ``no-quorum`` and nothing is measured either. A snapshot whose
+  ``hooks`` section is ABSENT (a producer older than #6033, or a seat whose
+  settings.json could not be read) has its hooks never read, so unknown is
+  never read as covered — the seat drifts under its OWN key
+  (``hooks-non-mesure``), never under ``hooks``, so a missing hook and an
+  unread one are never confused;
 * ``permissions.mode``;
 * ``outputStyle``, ``effortLevel``;
 * each ``flags`` boolean.
@@ -88,7 +112,10 @@ verdict (``canon-inclusion`` or the ``consensus-equality`` fallback), and
 (``{entry: [seats]}``) — the consumer tells "the canon moved ahead of the
 fleet" from "these seats are stale". It is ``None`` when the rule was not
 inclusion: the canonical entries were then never compared, so nothing was
-measured.
+measured. ``summary.hooksJudgedBy`` and ``summary.hooksMissingCanon`` say the
+same of the wired hooks (``canon-inclusion``, ``template-unreadable``, or
+``no-quorum``), plus ``summary.hooksNotMeasured``: the fresh seats whose
+snapshot carries no ``hooks`` section at all.
 """
 
 from __future__ import annotations
@@ -113,6 +140,15 @@ _FLEET_SPEC = importlib.util.spec_from_file_location(
 )
 session_view_fleet = importlib.util.module_from_spec(_FLEET_SPEC)
 _FLEET_SPEC.loader.exec_module(session_view_fleet)
+
+# The producer (config-view.py) turns a settings ``hooks`` block into (event,
+# matcher, script basenames). The canonical hook list of the template goes
+# through the SAME function (#6033): one definition of what a hook is.
+_CONFIG_VIEW_SPEC = importlib.util.spec_from_file_location(
+    "config_view", os.path.join(_SCRIPT_DIR, "config-view.py")
+)
+config_view = importlib.util.module_from_spec(_CONFIG_VIEW_SPEC)
+_CONFIG_VIEW_SPEC.loader.exec_module(config_view)
 
 DEFAULT_SUBDIR = "config-view"
 DEFAULT_MAX_AGE_MINUTES = 120.0  # hourly cadence: 2 missed ticks
@@ -292,7 +328,7 @@ def load_deny_canon(path):
     usable list — the caller then keeps the pre-#5162 consensus equality: an
     unreadable canon must never be silently read as "no drift"."""
     try:
-        with open(path, "r", encoding="utf-8") as handle:
+        with open(path, "r", encoding="utf-8-sig") as handle:
             payload = json.load(handle)
     except (OSError, ValueError):
         return None
@@ -308,6 +344,65 @@ def load_deny_canon(path):
     return canon or None
 
 
+def _hook_entries(config):
+    """The wired hooks of one snapshot, as a set of ``event|script``.
+
+    The deployer ``Ensure-FleetHooks`` (Deploy-GlobalConfig.ps1) decides
+    coverage per EVENT and ignores the matcher — the same command wired under
+    another matcher is NOT added a second time. Judging the matcher here would
+    demand a state the deployment refuses to produce (a drift it could never
+    repair), so the matcher published by the producer is read for the humans,
+    never judged.
+
+    Identity here is the script BASENAME (lower-cased, as the deployer folds
+    case), not the deployer's whole-command signature — only file names leave
+    a seat (#6033 condition 6). The two agree on every command the deployment
+    writes; they differ on a hand-wired command that runs a same-named script
+    from another path, with another interpreter or extra arguments: the
+    reader counts it covered, the deployer would re-add the canon command.
+    A deliberate limit, not a claim of exactness.
+
+    A missing or malformed section is the empty set: under the ENSURE-list
+    rule that seat then misses every canonical hook. A snapshot published
+    before #6033 carries no hook section — its hooks are unknown, and
+    unknown is never read as covered."""
+    entries = set()
+    hooks = config.get("hooks")
+    if not isinstance(hooks, list):
+        return frozenset()
+    for item in hooks:
+        if not isinstance(item, dict):
+            continue
+        event = item.get("event")
+        scripts = item.get("scripts")
+        if not isinstance(event, str):
+            continue
+        if not isinstance(scripts, list):
+            continue
+        for script in scripts:
+            if isinstance(script, str):
+                entries.add(f"{event}|{script.lower()}")
+    return frozenset(entries)
+
+
+def load_hooks_canon(path):
+    """Read the canonical hook list from the template (its ``hooks`` block).
+
+    Returns ``None`` when the template is missing, unreadable, or carries no
+    usable hook — the hooks are then not judged at all, and the JSON says so
+    (``summary.hooksJudgedBy``): an unreadable canon is never silently read
+    as "every seat is covered"."""
+    try:
+        with open(path, "r", encoding="utf-8-sig") as handle:
+            payload = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(payload, dict) or not isinstance(payload.get("hooks"), dict):
+        return None
+    canon = _hook_entries({"hooks": config_view._collect_hooks(payload)})
+    return canon or None
+
+
 ABSENT = "<<absent>>"
 
 
@@ -319,7 +414,7 @@ def _display_value(value):
     return str(value)
 
 
-def detect_drift(rows, deny_canon=None, choices=None):
+def detect_drift(rows, deny_canon=None, choices=None, hooks_canon=None):
     """Consensus drift among FRAIS machines. Returns (drift, split, quorum):
 
     * ``drift`` — {machine: [key, ...]}: machines contradicting a strict
@@ -333,6 +428,13 @@ def detect_drift(rows, deny_canon=None, choices=None):
     ``deny_canon`` (a set of entries, or None) switches ``permissions:deny``
     from consensus equality to ENSURE-list inclusion (#5162): only a canonical
     entry MISSING on a seat is drift, an extra local entry is not.
+
+    ``hooks_canon`` (a set of ``event|script`` pairs, or None) does
+    the same for the wired hooks (#6033), on the fresh rows only: a canonical
+    hook MISSING on a seat drifts under the key ``hooks``, rendered through
+    ``row["hooksMissingCanon"]``. Never judged without quorum — the verdict is
+    then not produced at all, and nothing is measured. Hooks have no
+    consensus fallback: a seat may legitimately hold more hooks than another.
 
     ``choices`` ({machine: {judged key: value}}, from ``load_machine_choices``)
     exempts a seat that HOLDS the value it DECLARED (#5277): this is its
@@ -406,6 +508,27 @@ def detect_drift(rows, deny_canon=None, choices=None):
             row["denyMissingCanon"] = missing
             if missing:
                 drift[row["machine"]].append("permissions:deny")
+    if hooks_canon is not None:
+        # Same rule (#6033): the deployment ADDS the template's hooks. A
+        # canonical hook missing on a fresh seat is a guard merged but not
+        # deployed — drift, named hook by hook. An extra local hook is not.
+        # Only the template's hooks are compared: the deployment reads the
+        # template, never another seat's settings.
+        for row in fresh:
+            if "hooks" not in row["config"]:
+                # Snapshot of a producer older than #6033, or of a seat whose
+                # settings.json could not be read (the producer then omits the
+                # section): the seat's hooks were never read. Nothing is
+                # CLAIMED missing — it was not measured — and it is no free
+                # pass: the seat drifts, under its OWN key so nobody reads it
+                # as a missing hook.
+                row["hooksNotMeasured"] = True
+                drift[row["machine"]].append("hooks-non-mesure")
+                continue
+            missing = sorted(hooks_canon - _hook_entries(row["config"]))
+            row["hooksMissingCanon"] = missing
+            if missing:
+                drift[row["machine"]].append("hooks")
     return {m: keys for m, keys in drift.items() if keys}, split, True
 
 
@@ -425,6 +548,37 @@ def _deny_missing_by_entry(rows):
         for entry in row["denyMissingCanon"]:
             missing.setdefault(entry, []).append(row["machine"])
     return missing
+
+
+def _hooks_missing_by_entry(rows):
+    """{canonical hook: [seats lacking it]} over the rows judged by inclusion.
+
+    ``None`` when the hooks were not judged (template unreadable, or no
+    quorum): nothing was measured — never an empty dict that would read as
+    "every seat is covered"."""
+    judged = [row for row in rows if "hooksMissingCanon" in row]
+    if not judged:
+        return None
+    missing = {}
+    for row in judged:
+        for entry in row["hooksMissingCanon"]:
+            missing.setdefault(entry, []).append(row["machine"])
+    return missing
+
+
+def _hooks_not_measured(rows):
+    """Sorted seats whose fresh snapshot carries NO hook section — a producer
+    older than #6033. ``None`` when the hooks were not judged at all."""
+    judged = [row for row in rows if "hooksMissingCanon" in row or "hooksNotMeasured" in row]
+    if not judged:
+        return None
+    return sorted(row["machine"] for row in judged if row.get("hooksNotMeasured"))
+
+
+def _format_hook(entry):
+    """``PreToolUse|guard-x.js`` -> ``PreToolUse guard-x.js``."""
+    event, _, script = entry.partition("|")
+    return f"{event} {script}"
 
 
 # ---------------------------------------------------------------------------
@@ -509,11 +663,30 @@ def render_table(rows, drift, split, quorum, max_age_minutes):
                 f"  permissions:deny — entree canon manquante: {entry} "
                 f"sur {len(holders)}/{fresh} siege(s): {', '.join(holders)}"
             )
+    # Same for the wired hooks (#6033): a guard merged but not yet deployed
+    # on a seat is named here, hook by hook.
+    hooks_missing = _hooks_missing_by_entry(rows)
+    if hooks_missing:
+        for entry, holders in sorted(hooks_missing.items()):
+            lines.append(
+                f"  hooks — hook canon manquant: {_format_hook(entry)} "
+                f"sur {len(holders)}/{fresh} siege(s): {', '.join(holders)}"
+            )
+    not_measured = _hooks_not_measured(rows)
+    if not_measured:
+        # Said apart from "missing": these hooks were never read, and the
+        # line must not claim more than that.
+        lines.append(
+            f"  hooks — NON MESURE (snapshot sans section hooks : producteur "
+            f"anterieur a #6033, ou settings.json illisible) sur "
+            f"{len(not_measured)}/{fresh} siege(s): "
+            f"{', '.join(not_measured)}"
+        )
     return "\n".join(lines)
 
 
 def build_json(rows, drift, split, quorum, max_age_minutes, now_iso,
-               deny_judged_by="consensus-equality"):
+               deny_judged_by="consensus-equality", hooks_judged_by="template-unreadable"):
     summary = {
         "machines": len(rows),
         "frais": sum(1 for row in rows if row["state"] == STATE_FRAIS),
@@ -532,6 +705,18 @@ def build_json(rows, drift, split, quorum, max_age_minutes, now_iso,
         # (different entries per seat). None when the rule was not inclusion —
         # the canonical entries were then never compared, so nothing measured.
         "denyMissingCanon": _deny_missing_by_entry(rows),
+        # Same two fields for the wired hooks (#6033): judged by inclusion of
+        # the template's hook list (``canon-inclusion``), not judged when the
+        # template is unreadable (``template-unreadable``) or when there is no
+        # witness quorum (``no-quorum`` — the label says so, the two fields
+        # below are then null). None when nothing was measured.
+        "hooksJudgedBy": hooks_judged_by,
+        "hooksMissingCanon": _hooks_missing_by_entry(rows),
+        # Fresh seats whose snapshot carries NO hook section: a producer older
+        # than #6033, or a seat whose settings.json could not be read. Their
+        # hooks were not read — nothing is claimed missing, and it is no free
+        # pass (they drift under "hooks-non-mesure").
+        "hooksNotMeasured": _hooks_not_measured(rows),
         # Keys with NO strict majority: fleet-wide disagreement, no machine to
         # blame. The case-19 alert consumer reads this field (see docstring).
         "splitKeys": sorted(split.keys()),
@@ -585,9 +770,11 @@ def build_parser():
                              "(default: .claude/configs/fleet-manifest.json)")
     parser.add_argument("--template", default=DEFAULT_TEMPLATE,
                         help="settings template carrying the canonical "
-                             "permissions.deny ENSURE-list (#5162); when it "
-                             "cannot be read, deny falls back to consensus "
-                             "equality (summary.denyJudgedBy) "
+                             "permissions.deny ENSURE-list (#5162) and the "
+                             "canonical hook list (#6033); when it cannot be "
+                             "read, deny falls back to consensus equality "
+                             "(summary.denyJudgedBy) and the hooks are not "
+                             "judged (summary.hooksJudgedBy) "
                              "(default: .claude/configs/settings.template.json)")
     parser.add_argument("--machines",
                         help="comma-separated roster overriding the manifest")
@@ -621,16 +808,25 @@ def main(argv=None):
 
     rows = [read_machine(state_dir, machine, now_s, max_age_s) for machine in roster]
     deny_canon = load_deny_canon(args.template)
+    hooks_canon = load_hooks_canon(args.template)
     choices = load_machine_choices(args.manifest)
-    drift, split, quorum = detect_drift(rows, deny_canon, choices)
+    drift, split, quorum = detect_drift(rows, deny_canon, choices, hooks_canon)
     deny_judged_by = "canon-inclusion" if deny_canon is not None else "consensus-equality"
+    if hooks_canon is None:
+        hooks_judged_by = "template-unreadable"
+    elif not quorum:
+        # No witness quorum: detect_drift judged nothing, so the label must
+        # not claim inclusion either (hooksMissingCanon is null right beside).
+        hooks_judged_by = "no-quorum"
+    else:
+        hooks_judged_by = "canon-inclusion"
 
     if args.json_output:
         now_iso = session_view_fleet.datetime.datetime.fromtimestamp(
             now_s, tz=session_view_fleet.datetime.timezone.utc
         ).isoformat(timespec="seconds")
         print(json.dumps(build_json(rows, drift, split, quorum, args.max_age_minutes, now_iso,
-                                    deny_judged_by),
+                                    deny_judged_by, hooks_judged_by),
                          indent=2, ensure_ascii=False))
     else:
         print(render_table(rows, drift, split, quorum, args.max_age_minutes))
