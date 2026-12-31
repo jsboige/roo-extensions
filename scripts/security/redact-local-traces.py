@@ -12,8 +12,9 @@ sortie. Elle vient d'un trousseau (`--secrets-file`, fichier `NOM=VALEUR`) ou de
 l'environnement du processus (`--from-env`, le nom seul est tape). Chaque
 occurrence devient un masque fixe `[REDACTED:<nom>]` — y compris sous sa forme
 echappee JSON (`a\"b`, `\u00e9`) : une trace JSONL la porte la ou la valeur est
-`a"b` ou `é` (#5917). Le secret qu'une valeur PORTE est cherche seul aussi : mot
-de passe d'un DSN, parametre d'URL, cle d'un en-tete HTTP (`x-proxy-key: <cle>`).
+`a"b` ou `é` (#5917) — et sous sa forme base64, seule ou au milieu d'un texte
+encode. Le secret qu'une valeur PORTE est cherche seul aussi : mot de passe d'un
+DSN, parametre d'URL, cle d'un en-tete HTTP (`x-proxy-key: <cle>`).
 
 Contrat :
     - dry-run par defaut : occurrences par fichier + empreinte, aucune ecriture ;
@@ -62,6 +63,7 @@ Exit codes :
 """
 
 import argparse
+import base64
 import codecs
 import hashlib
 import json
@@ -445,12 +447,30 @@ def json_escaped_forms(value):
     return forms
 
 
+def base64_forms(value):
+    """Formes base64 d'une valeur, seule ou au milieu d'un texte encode
+    (`x-proxy-key: <cle>`, `utilisateur:<mot de passe>`) : trois alignements, selon
+    le nombre d'octets qui la precedent modulo 3 (#5917). Chaque forme ne garde que
+    les caracteres faits des seuls bits de la valeur ; celui de chaque bord, partage
+    avec le voisin, en porte 4 bits au plus. L'ecriture `-_` (URL, JWT) s'ajoute la
+    ou elle differe de `+/`."""
+    raw = value.encode("utf-8", "surrogatepass")
+    forms = []
+    for shift in range(3):
+        encoded = base64.b64encode(b"\0" * shift + raw).decode("ascii")
+        kept = encoded[(shift * 8 + 5) // 6:(shift + len(raw)) * 8 // 6]
+        for form in (kept, kept.replace("+", "-").replace("/", "_")):
+            if form not in forms:
+                forms.append(form)
+    return forms
+
+
 def with_escaped_forms(ordered):
-    """Valeurs les plus longues d'abord, formes echappees comprises : une forme
-    plus longue que la valeur passe avant elle."""
+    """Valeurs les plus longues d'abord, formes echappees et formes base64
+    comprises : une forme plus longue que la valeur passe avant elle."""
     extended = list(ordered)
     for name, value in ordered:
-        for form in json_escaped_forms(value):
+        for form in json_escaped_forms(value) + base64_forms(value):
             if not any(form == kept for _, kept in extended):
                 extended.append((name, form))
     return ordered_secrets(extended)
@@ -555,14 +575,20 @@ def is_live_key_file(path):
     return _is_live_key_name(path, stripped if stripped != name else name)
 
 
+# Caracteres de controle : C0 (hors tabulation, fin de ligne, retour chariot,
+# saut de page, retour arriere, echap), DEL et C1.
+_CTRL_RE = re.compile("[\x00-\x07\x0b\x0e-\x1a\x1c-\x1f\x7f-\x9f]")
+
+
+def _count_controls(text):
+    """Nombre de caracteres de controle — un passage C, pas un parcours Python."""
+    return len(_CTRL_RE.findall(text))
+
+
 def _control_ratio(text):
-    """Part des caracteres de controle (C0 hors tabulations et fins de ligne,
-    DEL, C1) : un texte n'en porte pour ainsi dire pas, un binaire si."""
-    if not text:
-        return 0.0
-    allowed = "\t\n\r\f\b\x1b"
-    controls = sum(1 for ch in text if ch not in allowed and (ord(ch) < 32 or 127 <= ord(ch) < 160))
-    return controls / len(text)
+    """Part des caracteres de controle : un texte n'en porte pour ainsi dire pas,
+    un binaire si."""
+    return _count_controls(text) / len(text) if text else 0.0
 
 
 def decode_text(raw):
@@ -600,12 +626,25 @@ def _decode_with_bom(body, codec, bom):
     return text, (lambda t: bom + t.encode(codec)), codec
 
 
+def _carries_a_value(raw, codec, ordered):
+    """Au moins une valeur est-elle dans les octets ? Une valeur du texte y est
+    toujours : ce « non » vaut le zero du texte, cinq fois plus vite des qu'un
+    emoji met tout le texte sur quatre octets par caractere."""
+    for _, value in ordered:
+        try:
+            if value.encode(codec) in raw:
+                return True
+        except UnicodeEncodeError:
+            pass  # l'encodage du fichier ne sait pas l'ecrire : elle n'y est pas
+    return False
+
+
 def fingerprint(raw, text, ordered):
     """sha256 du fichier, abrege a 8 hex quand une valeur retenue y fait plus du
     quart du texte (voir DOMINATION_RATIO)."""
     digest = sha256_hex(raw)
     for _, value in ordered:
-        if value in text and len(value) * DOMINATION_RATIO > len(text):
+        if len(value) * DOMINATION_RATIO > len(text) and value in text:
             return digest[:SHORT_FP_HEX], True
     return digest, False
 
@@ -621,19 +660,6 @@ def fingerprint(raw, text, ordered):
 
 STREAM_CHUNK_BYTES = 1 << 20
 STREAM_DEFAULT_MB = 64
-
-# Caracteres de controle : C0 (hors tabulation, fin de ligne, retour chariot,
-# saut de page, retour arriere, echap) et C1 plus DEL — la definition de
-# `_control_ratio`, mais comptee en un passage C au lieu d'un parcours Python
-# caractere par caractere.
-_CTRL_MAP = {i: None for i in range(32) if i not in (8, 9, 10, 12, 13, 27)}
-_CTRL_MAP.update({i: None for i in range(127, 160)})
-
-
-def _count_controls(text):
-    """Nombre de caracteres de controle — un passage C, pas un parcours Python."""
-    return len(text) - len(text.translate(_CTRL_MAP))
-
 
 def _bom_of(head):
     """(codec, longueur du BOM, octets du BOM) d'apres les premiers octets."""
@@ -670,11 +696,15 @@ def _mask_buffer(buf, pattern, index_of, needles, counts, maxlen, final):
     reste a reporter). Une occurrence qui commence dans les `maxlen-1` derniers
     caracteres peut ne pas etre complete : elle est reportee au bloc suivant et
     comptee une seule fois, la ou elle se termine — une valeur a cheval sur
-    deux blocs est masquee et comptee exactement comme celle qui ne l'est pas."""
+    deux blocs est masquee et comptee exactement comme celle qui ne l'est pas.
+
+    L'expression ne tourne que sur un bloc qui porte au moins une valeur : sur un
+    bloc propre, la recherche litterale rend le meme zero, vingt fois plus vite."""
     out = []
     last = 0
     boundary = len(buf) if final else len(buf) - (maxlen - 1)
-    for match in pattern.finditer(buf):
+    present = any(needles[index][1] in buf for index in index_of.values())
+    for match in pattern.finditer(buf) if present else ():
         if not final and match.start() >= boundary:
             break
         index = index_of[match.lastgroup]
@@ -1122,7 +1152,7 @@ def plan_file(path, kind, skip, ordered, tracker, max_bytes, keyring_paths, stre
     entry["encoding"] = codec
 
     new_text = text
-    for name, value in ordered:
+    for name, value in ordered if _carries_a_value(raw, codec, ordered) else ():
         count = new_text.count(value)
         if count:
             # plusieurs formes d'un meme nom (hash, JSON) s'additionnent

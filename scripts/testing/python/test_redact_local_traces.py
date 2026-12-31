@@ -27,12 +27,14 @@ Toutes les valeurs ci-dessous sont SYNTHETIQUES (repetition d'un alphabet, aucun
 forme de cle) : le fichier n'en contient aucune en litteral.
 """
 
+import base64
 import contextlib
 import hashlib
 import importlib.util
 import io
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -91,6 +93,23 @@ def contains(raw, values):
         values = (values,)
     return any(value.encode(codec) in raw
                for value in values for codec in ("utf-8", "utf-16-le", "utf-16-be"))
+
+
+def encoded_values(text, values):
+    """Les valeurs qu'un texte porte encore encodees en base64. Mesure sans
+    l'organe : chaque suite de caracteres base64 est decodee a ses quatre departs
+    possibles, dans les deux alphabets, et la valeur y est cherchee en clair."""
+    found = set()
+    for run in re.findall(r"[A-Za-z0-9+/_-]{8,}", text):
+        standard = run.replace("-", "+").replace("_", "/")
+        for start in range(4):
+            part = standard[start:]
+            decoded = base64.b64decode(part[:len(part) // 4 * 4])
+            rest = part[len(part) // 4 * 4:]
+            if len(rest) > 1:
+                decoded += base64.b64decode(rest + "=" * (4 - len(rest)))
+            found.update(value for value in values if value.encode("utf-8") in decoded)
+    return found
 
 
 def snapshot(root):
@@ -847,6 +866,52 @@ class OrganTestCase(unittest.TestCase):
             self.assertNotIn(needle, text)
             self.assertNotIn(needle, out + err)
         self.assertNotIn(value, self.manifest_path.read_text(encoding="utf-8"))
+
+    def test_base64_forms_are_masked_wherever_the_value_starts(self):
+        """Une cle ecrite en base64 sortait [CLEAN] (#5917, residus de nanoclaw) :
+        seule, dans un en-tete encode entier, dans un `Basic`. Les trois restes
+        modulo 3 du texte qui la precede changent toute son ecriture ; l'alphabet
+        `-_` d'une URL aussi, des qu'elle porte un accent ou un `?`."""
+        value = _synth("sixtyfour") + "é?~ÿ>"
+        std = lambda text: base64.b64encode(text.encode("utf-8")).decode("ascii")
+        url = lambda text: base64.urlsafe_b64encode(text.encode("utf-8")).decode("ascii")
+        carriers = [
+            std(value), std("x-proxy-key: " + value), "Basic " + std("ab:" + value),
+            std("un" + value + "suite"), url("u" + value + "&page=2"), url(value).rstrip("="),
+            url("xy" + value + "z"),
+        ]
+        self.assertNotEqual(std("u" + value + "&page=2"), carriers[4])  # `-_` differe de `+/`
+        clean_line = json.dumps({"text": std("aucune valeur dans ce texte encode, il reste entier")})
+        lines = [json.dumps({"text": f"avant {carrier} apres"}) for carrier in carriers]
+        target = self.write(self.corpus / "session.jsonl",
+                            "\n".join([*lines, clean_line, FILLER.strip() * 4]) + "\n")
+        before = target.read_text(encoding="utf-8")
+        self.assertNotIn(value, before)
+        self.assertEqual(encoded_values(before, [value]), {value})  # l'instrument voit
+        for line in lines:
+            self.assertEqual(encoded_values(line, [value]), {value}, line[:20])
+
+        for more in ((), ("--stream-above-mb", "0.0001")):  # chemin court, puis flux
+            with self.subTest(more=more):
+                self.write(target, before)
+                code, out, err = self.run_organ(
+                    "--from-env", "DEMO_KEY_ENCODED", self.corpus, *more,
+                    "-Apply", "--manifest", self.manifest_path,
+                    env_extra={"DEMO_KEY_ENCODED": value})
+
+                self.assertEqual(code, 0, err)
+                manifest = json.loads(self.manifest_path.read_text(encoding="utf-8"))
+                entry = self.entry(manifest, target)
+                self.assertEqual(entry["status"], "redacted")
+                self.assertEqual(entry["occurrences"], {"DEMO_KEY_ENCODED": len(carriers)})
+                self.assertEqual(entry["remaining"], 0)
+                self.assert_coherent(manifest, "apply")
+                after = target.read_text(encoding="utf-8").splitlines()
+                self.assertEqual(encoded_values("\n".join(after), [value]), set())
+                for line in after[:len(carriers)]:
+                    self.assertEqual(json.loads(line)["text"].count("[REDACTED:DEMO_KEY_ENCODED]"), 1)
+                self.assertEqual(after[len(carriers)], clean_line)  # l'encode sans valeur reste
+                self.assertEqual(encoded_values(out + err, [value]), set())
 
     def test_only_secret_like_names_are_masked_unless_names_are_given(self):
         plain = self.write(self.corpus / "service.log",
@@ -1644,6 +1709,79 @@ class StreamPathTests(unittest.TestCase):
         self._assert_stream_matches_the_short_path_for_every_chunk_size(
             "latin1", b"caf\xe9 \x81 brut\r\n" + latin_text.encode("latin-1"))
 
+    def test_an_encoded_value_straddling_two_blocks_is_masked_and_counted_once(self):
+        """Meme exigence pour une forme base64, accolee a la valeur en clair."""
+        encoded = [base64.b64encode((lead + value).encode("ascii")).decode("ascii")
+                   for lead, value in (("", ALPHA), ("k:", BRAVO), ("u", CHARLIE))]
+        text = f"{FILLER}{encoded[0]} {ALPHA}{encoded[1]} é {encoded[2]}{BRAVO}{FILLER}{CHARLIE}\n"
+        self.assertEqual(encoded_values(text, VALUES), set(VALUES))
+        self._assert_stream_matches_the_short_path_for_every_chunk_size(
+            "base64", text.encode("utf-8"))
+        masked = (self.tmp / "reference-base64.log").read_text(encoding="utf-8")
+        self.assertEqual(encoded_values(masked, VALUES), set())
+
+    def test_the_expression_only_runs_on_a_block_that_carries_a_value(self):
+        """Sur un bloc propre, l'expression a trente valeurs lisait 1,6 Mo/s : elle
+        n'y tourne plus, et le resultat (texte rendu, report, comptes) est celui
+        qu'elle rendait."""
+        needles = rlt.with_escaped_forms(rlt.ordered_secrets([("A", ALPHA), ("C", CHARLIE)]))
+        pattern, index_of = rlt._needle_pattern(needles)
+        longest = max(len(value) for _, value in needles)
+
+        class Watched:
+            calls = 0
+
+            def finditer(self, buf):
+                Watched.calls += 1
+                return pattern.finditer(buf)
+
+        clean = FILLER * 5 + ALPHA[:-1]  # une valeur commencee n'est pas une valeur
+        for final in (False, True):
+            for size in (0, 1, longest - 2, longest - 1, longest, len(clean)):
+                buf, counts = clean[-size:] if size else "", [0] * len(needles)
+                with self.subTest(final=final, size=size):
+                    text, carry = rlt._mask_buffer(buf, Watched(), index_of, needles,
+                                                   counts, longest, final)
+                    self.assertEqual(text + carry, buf)
+                    self.assertEqual(len(carry), 0 if final else min(size, longest - 1))
+                    self.assertEqual(sum(counts), 0)
+        self.assertEqual(Watched.calls, 0)
+        for value in (ALPHA, CHARLIE, needles[0][1], needles[-1][1]):
+            counts, calls = [0] * len(needles), Watched.calls
+            text, _ = rlt._mask_buffer(clean + value + ".", Watched(), index_of, needles,
+                                       counts, longest, True)
+            self.assertEqual((Watched.calls, sum(counts)), (calls + 1, 1))
+            self.assertNotIn(value, text)
+
+    def test_the_byte_search_never_misses_a_value_of_the_text(self):
+        """Le chemin court ne cherche dans le texte que si les octets portent une
+        valeur : quel que soit l'encodage, la ou le texte la porte, les octets aussi."""
+        accented = _synth("accent") + "é"
+        ordered = [("DEMO_KEY_ACCENT", accented), ("DEMO_KEY_CYRILLIC", _synth("cyr") + "ж")]
+        cases = [(b"", "utf-8"), (b"\xef\xbb\xbf", "utf-8"), (b"\xff\xfe", "utf-16-le"),
+                 (b"\xfe\xff", "utf-16-be"), (b"", "cp1252"), (b"", "latin-1")]
+        for bom, codec in cases:
+            for lead in ("", "x", "\x81é"[codec == "cp1252":]):
+                with self.subTest(codec=codec, bom=bom, lead=lead):
+                    raw = bom + f"{lead}{accented} fin\n".encode(codec)
+                    text, _, found = rlt.decode_text(raw)
+                    self.assertIn(accented, text)
+                    self.assertTrue(rlt._carries_a_value(raw, found, ordered))
+                    clean = bom + f"{lead}{accented[:-1]} fin\n".encode(codec)
+                    self.assertFalse(rlt._carries_a_value(clean, found, ordered))
+        # une valeur que l'environnement rend avec un octet illisible : ni panne, ni trouvaille
+        broken = [("DEMO_KEY_BROKEN", _synth("broken") + "\udce9")]
+        self.assertFalse(rlt._carries_a_value(raw, "utf-8", rlt.with_escaped_forms(broken)))
+
+    def test_control_characters_are_the_same_set_on_both_paths(self):
+        """La definition, recopiee ici caractere par caractere : C0 sauf `\\b \\t \\n
+        \\f \\r` et echap, DEL, C1. Le chemin court et le flux comptent avec elle."""
+        for code in range(0x180):
+            expected = (code < 32 and code not in (8, 9, 10, 12, 13, 27)) or 127 <= code < 160
+            self.assertEqual(rlt._count_controls("a" + chr(code) + "b"), int(expected), code)
+        self.assertEqual(rlt._control_ratio("\x00\x01ab"), 0.5)
+        self.assertEqual(rlt._control_ratio(""), 0.0)
+
     def test_a_trace_of_several_megabytes_is_masked_across_real_block_boundaries(self):
         """Sans toucher a la taille des blocs : une trace de 2 Mio, des valeurs
         plantees autour des frontieres REELLES (1 Mio, 2 Mio, fin de fichier).
@@ -2302,13 +2440,39 @@ class StreamPathTests(unittest.TestCase):
         value = 'a"bé'
         self.assertEqual(rlt.json_escaped_forms(value), ['a\\"bé', 'a\\"b\\u00e9'])
         extended = rlt.with_escaped_forms([("DEMO_KEY_X", value)])
-        self.assertEqual([kept for _, kept in extended],
+        encoded = rlt.base64_forms(value)
+        self.assertEqual([kept for _, kept in extended if kept not in encoded],
                          ['a\\"b\\u00e9', 'a\\"bé', value])
+        self.assertEqual(sorted(kept for _, kept in extended if kept in encoded), sorted(encoded))
+        self.assertEqual([len(kept) for _, kept in extended],
+                         sorted((len(kept) for _, kept in extended), reverse=True))
         self.assertEqual({name for name, _ in extended}, {"DEMO_KEY_X"})
         # une forme deja connue (ici la valeur de B) n'est pas dupliquee
         dup = rlt.with_escaped_forms([("A", 'a"b'), ("B", 'a\\"b')])
         self.assertEqual([(name, kept) for name, kept in dup if kept == 'a\\"b'], [("B", 'a\\"b')])
-        self.assertEqual(len(dup), 3)
+        encoded = rlt.base64_forms('a"b') + rlt.base64_forms('a\\"b')
+        self.assertEqual(len([kept for _, kept in dup if kept not in encoded]), 3)
+
+    def test_base64_forms_are_found_in_every_context_and_carry_no_neighbour(self):
+        for value in (ALPHA, "8carac-s", "accentué?~ÿ>", "a" * 9, "b" * 10):
+            forms = rlt.base64_forms(value)
+            size = len(value.encode("utf-8"))
+            for before in range(7):
+                for after in range(4):
+                    # deux voisinages opposes : une forme qui tiendrait un bit du
+                    # voisin ne serait dans l'un des deux textes
+                    for fill in (b"\x00", b"\xff"):
+                        raw = fill * before + value.encode("utf-8") + fill * after
+                        for encode in (base64.b64encode, base64.urlsafe_b64encode):
+                            text = encode(raw).decode("ascii")
+                            with self.subTest(value=value, before=before, after=after, fill=fill):
+                                self.assertTrue(any(form in text for form in forms))
+            # ce qui reste hors du masque : 4 bits au plus a chaque bord
+            for form in forms:
+                self.assertGreaterEqual(len(form) * 6, size * 8 - 8)
+                self.assertLessEqual(len(form) * 6, size * 8)
+        self.assertEqual(len(rlt.base64_forms(ALPHA)), 3)  # ni `+` ni `/` : pas de doublon
+        self.assertGreater(len(rlt.base64_forms("accentué?~ÿ>")), 3)
 
 
 if __name__ == "__main__":
