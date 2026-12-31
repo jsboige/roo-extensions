@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// Tests du hook guard-bash-composite (#4243) — sans dependance, lances par `node`.
+// Tests du hook guard-bash-composite (#4243, #6033) — sans dependance, lances par `node`.
 //
 //   node scripts/hooks/tests/guard-bash-composite.test.js     # exit 0 = tout vert
 //
 // Chaque cas pipe un payload PreToolUse reel (spawnSync du VRAI hook) et
 // verifie le code de sortie. La contre-epreuve est structurante : chaque forme
-// d'incident mesure sur #4243 doit rougir (exit 2), chaque forme bénigne
-// proche doit passer (exit 0) — sinon la garde deny-wide devient deny-total.
+// d'incident mesuree doit rougir (exit 2), chaque forme benigne proche doit
+// passer (exit 0) — sinon la garde deny-wide devient deny-total.
 
 const { spawnSync } = require("child_process");
 const path = require("path");
@@ -67,18 +67,18 @@ const r2 = call("Bash", { command: INCIDENT_2 });
 check("incident 17/10 (cd worktree + rm -f) refuse", r2.code === 2, "exit=" + r2.code);
 
 // --- Formes benignes proches : PASSER ---
+// Trois formes qui passaient avant #6033 sont refusees desormais, et assumees :
+// `rm -f out.js; git status --short`, `cd . && rm -f out.js`, et le `cd` d'un
+// chemin suivi de `rm` — voir DENY_V3.
 
 const PASS = [
   ["rm seul (pas compose)", "rm -f build/out.js"],
   ["cd seul (pas compose)", "cd ../wt-x && git status"],
   ["cd + git sans rm", "cd ../wt-x && git log --oneline -3"],
-  ["rm + git sans cd", "rm -f out.js; git status --short"],
-  ["cd . exempte", "cd . && rm -f out.js"],
   ["rm options seules sans chemin", "git status && rm -rf"],
   ["commande simple cd+rm sans separateur", "cd ../x"], // pas de composite
   ["pipe sans cd/rm", "git log --oneline | head -5"],
   ["rm mot dans une string", "echo 'please rm nothing' && git status"],
-  ["cd mot dans un chemin (pas un builtin)", "ls ../cd-folder && rm -f x 2>/dev/null; true"],
 ];
 
 for (const [name, command] of PASS) {
@@ -129,6 +129,158 @@ const EDGE_DENY = [
 for (const [name, command] of EDGE_DENY) {
   const r = call("Bash", { command });
   check("refuse: " + name, r.code === 2, "exit=" + r.code);
+}
+
+// --- Volet 3 (#6033) : `rm` sur un chemin en position de commande, sans cd ---
+// Decision ai-01 31/12 : refuser, et donner la reecriture. Les trois premieres
+// formes passaient avant #6033 ; la quatrieme est la commande de l'incident.
+
+const DENY_V3 = [
+  ["rm puis git (passait avant #6033)", "rm -f out.js; git status --short"],
+  ["cd . puis rm (passait avant #6033)", "cd . && rm -f out.js"],
+  ["cd dans un chemin seulement, puis rm (passait avant #6033)", "ls ../cd-folder && rm -f x 2>/dev/null; true"],
+  ["rejeu de #6033 : rm, puis worktree remove", "rm wt-x/node_modules && ls -la wt-x | grep -c node_modules; git -C repo worktree remove wt-x 2>&1 | tail -2; git -C repo worktree list"],
+  ["rm apres un &&", "git status && rm -rf build"],
+  ["separateur newline, sans cd", "git status\nrm -f out.js"],
+  ["tube puis rm", "ls | grep x; rm -f out.js"],
+  ["prefixe VAR=valeur", "FOO=1 rm -f y; git status"],
+  ["prefixe VAR=valeur entre guillemets", 'X="a b" rm -f y; git status'],
+  ["sous-shell", "(rm -f x) && git status"],
+  ["groupe entre accolades", "{ rm -f x; }"],
+  ["boucle do ... done", 'for f in a b; do rm -f "$f"; done'],
+  ["if ... then ... fi", "if [ -f y ]; then rm -f y; fi"],
+  ["if puis rm, sans test", "if rm -f x; then echo ok; fi"],
+  ["while puis rm", "while rm -f lock; do sleep 1; done"],
+  ["enveloppe sudo", "sudo rm -rf x && git status"],
+  ["enveloppe sudo avec option valuee", "sudo -u bob rm -f x && git status"],
+  ["enveloppe xargs, chemin nomme", "cat list | xargs rm -f x.tmp"],
+  ["antislash devant rm", "\\rm -f x; git status"],
+  ["chemin absolu de rm", "/usr/bin/rm -f x && git status"],
+  ["mot rm entre guillemets comme commande", '"rm" -f x && git status'],
+  ["redirection avant le chemin", "rm -f x > /dev/null 2>&1 && git status"],
+  ["-- avant le chemin", "git status && rm -f -- -weird-name"],
+  ["substitution tapee en toutes lettres", "git status && $(rm -f x)"],
+  ["attribution depuis une substitution", "X=$(rm -f x) && git status"],
+  ["mot-cle time", "time rm -f x && git status"],
+  ["arithmetique << n'est pas un here-document", "X=$(( 1 << 2 )); git status\nrm -f y"],
+  ["# colle a un mot : pas un commentaire", "echo a#b && rm -f x"],
+  ["${#…} n'ouvre pas un commentaire", "echo ${#arr[@]}; rm -f x"],
+  // Revue independante du 31/12 : formes qui passaient, des `rm` reels.
+  ["enveloppe timeout et sa duree", "git status && timeout 10 rm -f x"],
+  ["enveloppe timeout, option -k valuee", "git status && timeout -k 5 10 rm -f x"],
+  ["enveloppe eval", "git status; eval rm -f x"],
+  ["enveloppe setsid", "git status && setsid rm -f x"],
+  ["enveloppe watch, option -n valuee", "git status && watch -n 5 rm -f x"],
+  ["enveloppe watch, sans option", "git status && watch rm -f x"],
+  ["enveloppe stdbuf, valeur attachee", "git status && stdbuf -oL rm -f x"],
+  ["enveloppe stdbuf, valeur separee", "git status && stdbuf -o L rm -f x"],
+  ["enveloppe nice, option -n valuee", "git status && nice -n 10 rm -f x"],
+  ["option longue valuee, attachee", "git status && nice --adjustment=10 rm -f x"],
+  ["enveloppes imbriquees", "sudo env FOO=1 rm -f x && git status"],
+  ["redirection nue, puis rm", "> out rm -f x && git status"],
+  ["time -p puis rm", "time -p rm -f x && git status"],
+  ["coproc", "coproc rm -f x; git status"],
+  ["rm ecrit r\\m", "git status && r\\m -f x"],
+  ["rm en position de commande dans une substitution", "git status && echo $(rm -f x)"],
+  ["substitution en argument de printf", "git status && printf '%s' $(rm -f x)"],
+  ["substitution entre guillemets doubles", 'git status && echo "$(rm -f x)"'],
+  ["substitution entre accents graves", "git status && echo `rm -f x`"],
+  ["substitution de processus", "diff <(rm -f x) file; git status"],
+  ["commande apres une attribution qui porte une substitution", "X=$(echo a) rm -f x && git status"],
+  ["RM : rm sous Git Bash", "git status && RM -f x"],
+  // Deuxieme passe de la revue : le texte donne a `eval` est du shell, relu comme tel.
+  ["eval d'un texte entre guillemets doubles", 'eval "rm -f x"; git status'],
+  ["eval d'un texte entre guillemets simples", "eval 'rm -f x' && git status"],
+  ["eval d'un enchainement, apres un &&", 'git status && eval "cd a && rm -f b"'],
+  ["eval sous une enveloppe", 'timeout 5 eval "rm -f x"; git status'],
+  ["eval apres un prefixe VAR=valeur", 'X=1 eval "rm -f x"; git status'],
+  ["eval dans une branche then", 'if true; then eval "rm -f x"; fi; git status'],
+  ["eval d'un eval", "eval \"eval 'rm -f x'\"; git status"],
+];
+
+for (const [name, command] of DENY_V3) {
+  const r = call("Bash", { command });
+  check("refuse sans cd: " + name, r.code === 2 && r.stdout === "", "exit=" + r.code + " stdout=" + r.stdout);
+}
+
+const rV3 = call("Bash", { command: DENY_V3[3][1] });
+check(
+  "  ... message porte la reecriture (suppression isolee, fichiers nommes, git -C)",
+  /#6033/.test(rV3.stderr) &&
+    /commande ISOLEE/.test(rV3.stderr) &&
+    /fichiers NOMMES/.test(rV3.stderr) &&
+    /git -C/.test(rV3.stderr),
+  JSON.stringify(rV3.stderr)
+);
+check(
+  "  ... message : delier les jonctions AVANT git worktree remove",
+  /jonctions[\s\S]*verifier[\s\S]*git worktree remove/.test(rV3.stderr) &&
+    !/worktree -> `git worktree remove`/.test(rV3.stderr),
+  JSON.stringify(rV3.stderr)
+);
+
+// Ce qui n'est PAS un `rm` en position de commande : PASSER (exit 0, muet).
+const PASS_V3 = [
+  ["git rm sans cd (n'est pas rm)", "git rm --cached y && git commit -m x"],
+  ["git rm avec cd : passe aussi le volet 1", "cd x && git rm --cached y"],
+  ["git -C … rm", "git -C x rm -r --cached d; git status"],
+  ["rm dans une string passee a bash -c", 'bash -c "rm -f x" && git status'],
+  ["docker exec … bash -c", 'docker exec c bash -c "rm -rf /tmp/x" && echo done'],
+  ["corps d'un here-document (delimiteur quote)", "cat > run.sh <<'EOF'\nrm -f out.js\ngit status\nEOF\nbash run.sh"],
+  ["here-document apres un &&", "git status && cat <<EOF\nrm -f x\nEOF\ntrue"],
+  ["here-document <<- (corps et limite en tabulation)", "cat <<-EOF\n\trm -f x\n\tEOF\nls"],
+  ["commentaire en fin de ligne", "git status # rm -f out.js && cd .."],
+  ["commentaire apres un separateur", "git status; # rm -f out.js"],
+  ["separateur entre guillemets seulement", 'rm -f "a; b && c"'],
+  ["rm sans chemin apres un tube", "git status && cat list | xargs rm"],
+  ["rm options seules et redirection, composee", "git status && rm -rf > /dev/null 2>&1"],
+  ["echo du mot rm, sans cd", "echo rm -f x && git status"],
+  ["rm lance depuis un fichier (limite documentee)", "printf 'rm -f x\\n' > run.sh && bash run.sh"],
+  ["find … -exec rm (limite documentee)", "git status && find . -name '*.tmp' -exec rm {} +"],
+  ["substitution d'une autre commande", "git status && X=$(ls) && echo ok"],
+  ["sous une enveloppe, git rm n'est pas rm", "sudo git rm --cached y && git status"],
+  // Revue independante du 31/12 : sous une enveloppe, `rm` peut etre un ARGUMENT.
+  ["sous une enveloppe, rm est un argument de la commande", "sudo echo rm -f x && git status"],
+  ["xargs echo rm : rm est un argument", "cat list | xargs echo rm -f x"],
+  ["enveloppe avec option valuee, rm argument", "cat list | xargs -n 1 echo rm -f x"],
+  ["command -v rm : pas de chemin", "git status && command -v rm"],
+  ["-- d'une enveloppe ne consomme jamais le mot suivant", "sudo -- echo rm -f x && git status"],
+  ["redirection puis echo : rm argument", "echo x > out rm; git status"],
+  ["which rm dans une substitution", "git status && echo $(which rm)"],
+  ["rm entre guillemets simples dans une substitution", "git status && echo $(printf '%s' 'rm -f x')"],
+  ["deux lettres encadrant une substitution ne font pas rm", "git status && r$(echo x)m -f x"],
+  ["corps d'un here-document dans une substitution entre guillemets doubles", "echo \"$(cat <<'EOF'\nrm -f x\nEOF\n)\""],
+  ["${RM} : commande derriere une variable (limite documentee)", "git status && ${RM} -f x"],
+  ["option longue a argument separe (limite documentee)", "git status && sudo --user bob rm -f x"],
+  ["amalgame d'options courtes -nu bob (limite documentee)", "git status && sudo -nu bob rm -f x"],
+  ["enveloppe hors table (strace, limite documentee)", "git status && strace rm -f x"],
+  // Deuxieme passe de la revue : un `eval` ou `rm` n'est pas en position de commande.
+  ["eval d'un echo", 'eval "echo rm" && git status'],
+  ["eval d'un texte ou rm est entre guillemets simples", "eval \"echo 'rm -f x'\"; git status"],
+  ["eval d'un echo ou rm reste entre guillemets doubles", "eval 'echo \"a; rm -f b\"'; git status"],
+  ["eval en argument d'une commande", 'echo eval "rm -f x"; git status'],
+  ["eval d'une variable (limite documentee)", 'eval "$CMD" && git status'],
+  ["eval d'une substitution (limite documentee)", "eval \"$(echo 'rm -f x')\"; git status"],
+  ["eval seul n'est pas une commande composee", 'eval "rm -f x"'],
+];
+
+for (const [name, command] of PASS_V3) {
+  const r = call("Bash", { command });
+  check(
+    "passe sans cd: " + name,
+    r.code === 0 && r.stdout === "",
+    "exit=" + r.code + " stderr=" + r.stderr + " stdout=" + r.stdout
+  );
+}
+
+// Le volet 1 reste deny-wide sur le texte brut : avec un `cd`, un `rm` entre
+// guillemets ou dans un here-document est toujours refuse.
+for (const [name, command] of [
+  ["cd + rm entre guillemets (bash -c)", 'cd x && bash -c "rm -f y"'],
+  ["cd + here-document portant rm", "cd x && cat <<EOF\nrm -f y\nEOF\n"],
+]) {
+  const r = call("Bash", { command });
+  check("refuse, volet 1 deny-wide: " + name, r.code === 2 && /#4243/.test(r.stderr), "exit=" + r.code);
 }
 
 // --- Volet 2 : AVERTISSEMENT non bloquant, organe redirige dans tail/head ---
