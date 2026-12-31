@@ -5352,8 +5352,8 @@ function bashPipeKeepsValue(text, words, stages, s) {
     const prog = dockerBaseName(args[0]);
     if (BASH_DIGEST_PROGRAMS.has(prog)) return true;
     if (prog === "openssl") return args[1] === "dgst";
-    if (prog === "gh") return args[1] === "auth" || args[1] === "secret";
-    if (prog === "docker" || prog === "podman") return args[1] === "login";
+    if (prog === "gh") return (args[1] === "auth" && args[2] === "login") || (args[1] === "secret" && args[2] === "set");
+    if (prog === "docker" || prog === "podman") return args[1] === "login" && args.indexOf("--password-stdin") !== -1;
     if (ENV_GREP_PROGRAMS.has(prog)) {
       return args.some((a) => /^(?:-[A-Za-z]*[cq][A-Za-z]*|--count|--quiet|--silent)$/.test(a));
     }
@@ -5942,6 +5942,17 @@ function bashStoredSweep(text, words, stages, stores, masked) {
       }
       continue;
     }
+    // `for X in …`, `read -r A X`, `mapfile -t X` : le texte remplit X ici, sauf
+    // si c'est la valeur meme qu'on y range (`read K <<< "$(printenv X)"`).
+    if (!w.quoted && /^(?:for|select|read|mapfile|readarray)$/.test(w.value) && bashCommandWord(words, i) === true) {
+      const loop = w.value === "for" || w.value === "select";
+      for (let j = i + 1; j < words.length && !words[j].cmdPos && !(loop && j > i + 1); j += 1) {
+        const name = words[j].value;
+        if (words[j].quoted || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) continue;
+        if (!here || !here.some((s) => s.name === name)) live.delete(name);
+      }
+      continue;
+    }
     if (text.slice(w.start, w.end).indexOf("$") === -1) continue;
     for (const u of bashUsesIn(text, w.start, w.end)) {
       const src = live.get(u.name);
@@ -6436,12 +6447,9 @@ function bashEnvironmentReads(text) {
   while ((m = BASH_ENV_USE_RE.exec(text)) !== null) {
     if (!names.has(m[1]) && !BASH_ENV_NOT_VALUE_RE.test(m[1]) && envLooksSecretName(m[1])) names.add(m[1]);
   }
-  const out = [];
-  for (const n of names) {
-    const bound = new RegExp("\\b(?:for|select)\\s+" + n + "\\b|\\b(?:read|mapfile|readarray)\\b[^\\n;|&]*\\b" + n + "\\b");
-    if (!bound.test(text)) out.push({ name: n, at: -1 });
-  }
-  return out;
+  // `for X in`, `read X` : la variable est remplie par le texte a partir de LA
+  // (bashStoredSweep) -- un usage qui precede montre encore la valeur heritee.
+  return Array.from(names, (n) => ({ name: n, at: -1 }));
 }
 
 function scanHostEnvProgram(text, tool, d) {

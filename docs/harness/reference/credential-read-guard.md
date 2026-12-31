@@ -3780,8 +3780,8 @@ dans une substitution affichée (`echo "$(curl -H "k: $(printenv X_KEY)" …)"`)
   commande. Les commentaires sont effacés d'abord : l'apostrophe de `# l'environnement` décalait
   tous les mots suivants.
 - **Bash** (`bashEnvironmentReads`, `bashUseAt`, `bashPipeKeepsValue`) : une variable en
-  **majuscules** au nom de secret est une source dès le début du texte, sauf si le texte la remplit
-  (`for`, `read`, affectation). `…_FILE`, `…_PATH`, `…_ID`, `…_COUNT`, `…TOKENS`… n'en sont pas. Une
+  **majuscules** au nom de secret est une source dès le début du texte, jusqu'à l'endroit où le texte
+  la remplit (`for`, `read`, affectation) : affichée **avant**, elle montre la valeur héritée. `…_FILE`, `…_PATH`, `…_ID`, `…_COUNT`, `…TOKENS`… n'en sont pas. Une
   substitution citée se lit de l'intérieur vers l'extérieur : c'est le programme qui reçoit la valeur
   qui décide. Un tube ne lève le refus que si l'étage suivant ne la rend pas.
 - **Le motif de refus** donne des formes à copier ; la suite vérifie que chacune passe.
@@ -3808,5 +3808,5 @@ d'afficher la valeur. La forme sûre est `${X:+definie}` seule, ou `${#X}`.
   Bash (`K=$(powershell …)`) ; un here-document **cité** dont le texte contient `printenv X_KEY` entre
   backticks, dans une substitution (`git commit -m "$(cat <<'EOF' …`) — passer le texte par un fichier.
 
-**Suite.** 4 700 assertions, ALL GREEN (4 583 avant) ; 29 règles neutralisées une à une, 29 vues par les
+**Suite.** 4 713 assertions, ALL GREEN (4 583 avant) ; 35 règles neutralisées une à une, 35 vues par les
 tests. Sur 17 textes de 4 à 207 Ko, 1,1 s au plus, comme sur `main`.
