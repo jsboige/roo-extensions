@@ -93,12 +93,12 @@ BeforeAll {
     }
 
     function Invoke-Triage {
-        param($Fixture, [string[]]$Extra = @())
+        param($Fixture, [string[]]$Extra = @(), [string]$Suffix = '')
         $ErrorActionPreference = 'Continue'
         $path = $env:PATH
         try {
             $env:PATH = $Fixture.Shim + [System.IO.Path]::PathSeparator + $path
-            $out = & $script:PsExe -NoProfile -ExecutionPolicy Bypass -File $script:Script -RepoPath $Fixture.Clone -GhRepo o/r @Extra 2>&1
+            $out = & $script:PsExe -NoProfile -ExecutionPolicy Bypass -File $script:Script -RepoPath "$($Fixture.Clone)$Suffix" -GhRepo o/r @Extra 2>&1
             $code = $LASTEXITCODE
         } finally { $env:PATH = $path }
         return [pscustomobject]@{ Code = $code; Text = (@($out | ForEach-Object { "$_" }) -join "`n") }
@@ -159,7 +159,8 @@ Describe 'triage-merged-branches: deletion' {
     }
     It 'removes the proven branches once bundled, keeps moved, unknown and held ones' {
         $f = New-Fixture
-        $r = Invoke-Triage $f @('-Execute', '-IncludeSquashMerged', '-BundleDir', $f.Bundles)
+        # With the trailing separator that tab completion leaves.
+        $r = Invoke-Triage $f @('-Execute', '-IncludeSquashMerged', '-BundleDir', $f.Bundles) -Suffix ([System.IO.Path]::DirectorySeparatorChar)
         $r.Code | Should -Be 0 -Because $r.Text
         foreach ($name in 'a/in-default', 'b/same', 'b/behind', $script:Accent) { Test-Branch $f $name | Should -BeFalse -Because $name }
         foreach ($name in 'b/moved', 'b/headless', 'b/unknown', 'b/held') { Test-Branch $f $name | Should -BeTrue -Because $name }

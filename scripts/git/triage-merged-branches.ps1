@@ -70,7 +70,8 @@
 
 .NOTES
     Exit codes: 0 done, 1 refused before any deletion, 2 merged PR list unreadable (nothing can
-    be concluded on squash-merged branches), 3 at least one deletion refused or failed.
+    be concluded on squash-merged branches; -Execute still removes the ancestor set), 3 at least
+    one deletion refused or failed.
 #>
 [CmdletBinding()]
 param(
@@ -88,6 +89,8 @@ $ErrorActionPreference = 'Stop'
 
 # Resolve absolute repo path up front so the helper closes over the final value.
 $RepoPath = (Resolve-Path -LiteralPath $RepoPath).Path
+# Tab completion leaves a trailing separator; `"D:\repo\"` would escape its own closing quote.
+if ($RepoPath.Length -gt 3) { $RepoPath = $RepoPath.TrimEnd('\', '/') }
 
 function Invoke-Git {
     param([string[]]$GitArgs)
