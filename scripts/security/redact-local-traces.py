@@ -26,7 +26,10 @@ Contrat :
     - ne supprime rien, ne chiffre rien, ne retire jamais un enregistrement ;
     - refuse en le disant : binaire, fichier suivi par git, interieur de `.git`,
       fichier de cles vivant (source, pas trace) ou sa sauvegarde de restauration,
-      lien symbolique ou jonction, lien physique, fichier trop gros.
+      lien symbolique ou jonction, lien physique, fichier trop gros ;
+    - au-dela de `--stream-above-mb` (64 Mo par defaut), un fichier est lu, ecrit
+      et relu PAR BLOCS : son contenu n'est jamais tenu en memoire, et une trace
+      de plusieurs gigaoctets se caviarde sur une machine ordinaire (#6011).
 
 Usage :
 
@@ -49,11 +52,16 @@ Exit codes :
     2 = erreur d'E/S sur au moins un fichier (les autres sont traites)
     3 = -Apply : au moins une occurrence reste apres reecriture, ou un fichier
         a ete retabli depuis sa sauvegarde
-    4 = instrument — exception inattendue, ou manifeste non ecrit
+    4 = instrument — exception inattendue (le manifeste dit alors ce qui est etabli :
+        `interrupted` = ecrit ou non, non etabli), ou manifeste non ecrit
     5 = au moins une cible refusee
+    6 = -Apply : au moins un fichier a ete reecrit sans que la relecture puisse
+        etre faite (le masque est pose, la preuve manque) — l'etat du disque est
+        connu, la verification reste a faire (#6011)
 """
 
 import argparse
+import codecs
 import hashlib
 import json
 import os
@@ -97,6 +105,7 @@ EXIT_IO = 2
 EXIT_REMAINING = 3
 EXIT_INSTRUMENT = 4
 EXIT_REFUSED = 5
+EXIT_UNVERIFIED = 6
 
 # Les fichiers de cles vivants du garde #5047 (meme reconnaissance : nom exact,
 # insensible a la casse, deux d'entre eux ancres a leur dossier parent), plus
@@ -140,6 +149,12 @@ class Refused(Exception):
 
 class ConfigError(Exception):
     """Erreur de configuration : exit 1, message public."""
+
+
+class ReplacedUnfinished(OSError):
+    """Le fichier est remplace sur place ; une etape d'APRES le remplacement a
+    echoue (le mode d'origine n'a pas ete remis). En conclure « rien ecrit »
+    serait faux (#6011) : l'appelant sait que le fichier porte l'ecriture."""
 
 
 # --- Trousseau : d'ou viennent les valeurs -----------------------------------------
@@ -546,6 +561,261 @@ def fingerprint(raw, text, ordered):
     return digest, False
 
 
+# --- Chemin en flux : un fichier trop gros n'est jamais tenu en memoire ---------------
+#
+# Le chemin court lit le fichier, le decode, le reecrit, le relit : au pic, le
+# fichier, son texte decode, le texte reecrit et le fichier relu. Sur une trace
+# de plusieurs gigaoctets, la relecture meurt en MemoryError — et comme
+# l'ecriture a deja eu lieu, l'organe annoncait « rien ecrit » sur un fichier
+# reellement caviarde (#6011). Le chemin en flux lit par blocs : le pic est
+# celui du plus grand bloc, pas celui du fichier.
+
+STREAM_CHUNK_BYTES = 1 << 20
+STREAM_DEFAULT_MB = 64
+
+# Caracteres de controle : C0 (hors tabulation, fin de ligne, retour chariot,
+# saut de page, retour arriere, echap) et C1 plus DEL — la definition de
+# `_control_ratio`, mais comptee en un passage C au lieu d'un parcours Python
+# caractere par caractere.
+_CTRL_MAP = {i: None for i in range(32) if i not in (8, 9, 10, 12, 13, 27)}
+_CTRL_MAP.update({i: None for i in range(127, 160)})
+
+
+def _count_controls(text):
+    """Nombre de caracteres de controle — un passage C, pas un parcours Python."""
+    return len(text) - len(text.translate(_CTRL_MAP))
+
+
+def _bom_of(head):
+    """(codec, longueur du BOM, octets du BOM) d'apres les premiers octets."""
+    if head.startswith(UTF8_BOM):
+        return "utf-8", 3, UTF8_BOM
+    if head.startswith(UTF16LE_BOM) and not head.startswith(b"\xff\xfe\x00\x00"):
+        return "utf-16-le", 2, UTF16LE_BOM
+    if head.startswith(UTF16BE_BOM):
+        return "utf-16-be", 2, UTF16BE_BOM
+    return None
+
+
+def _needle_pattern(needles):
+    """Une expression pour toutes les valeurs, la plus longue d'abord : une
+    valeur qui en contient une autre ne doit pas etre cassee en deux masques.
+    Les valeurs identiques partagent un groupe."""
+    order, seen = [], set()
+    for index, (_, value) in enumerate(needles):
+        if value in seen:
+            continue
+        seen.add(value)
+        order.append(index)
+    order.sort(key=lambda i: (-len(needles[i][1]), i))
+    parts, index_of = [], {}
+    for position, index in enumerate(order):
+        name = "v%d" % position
+        index_of[name] = index
+        parts.append("(?P<%s>%s)" % (name, re.escape(needles[index][1])))
+    return (re.compile("|".join(parts)) if parts else None), index_of
+
+
+def _mask_buffer(buf, pattern, index_of, needles, counts, maxlen, final):
+    """Masque les occurrences de `buf` et les compte. Renvoie (texte masque,
+    reste a reporter). Une occurrence qui commence dans les `maxlen-1` derniers
+    caracteres peut ne pas etre complete : elle est reportee au bloc suivant et
+    comptee une seule fois, la ou elle se termine — une valeur a cheval sur
+    deux blocs est masquee et comptee exactement comme celle qui ne l'est pas."""
+    out = []
+    last = 0
+    boundary = len(buf) if final else len(buf) - (maxlen - 1)
+    for match in pattern.finditer(buf):
+        if not final and match.start() >= boundary:
+            break
+        index = index_of[match.lastgroup]
+        counts[index] += 1
+        out.append(buf[last:match.start()])
+        out.append(mask_of(needles[index][0]))
+        last = match.end()
+    if final:
+        out.append(buf[last:])
+        return "".join(out), ""
+    cut = max(boundary, last)
+    out.append(buf[last:cut])
+    return "".join(out), buf[cut:]
+
+
+def _iter_raw_text(path, bom_len, codec):
+    """(octets bruts, texte decode) par bloc : l'empreinte porte sur les
+    octets, le masquage sur le texte. Un caractere a cheval sur deux blocs est
+    rendu entier, comme le ferait `bytes.decode` — le bloc qui le commence est
+    rendu avec un texte vide, ses octets comptent quand meme."""
+    decoder = codecs.getincrementaldecoder(codec)(errors="strict")
+    with open(path, "rb") as fh:
+        if bom_len:
+            fh.read(bom_len)
+        while True:
+            block = fh.read(STREAM_CHUNK_BYTES)
+            if not block:
+                break
+            yield block, decoder.decode(block, False)
+        tail = decoder.decode(b"", True)
+        if tail:
+            yield b"", tail
+
+
+def _stream_pass(path, codec, bom_len, bom_bytes, needles, check_nul=False, one_by_one=False):
+    """Un passage de lecture par blocs : empreinte, taille, part de controle,
+    occurrences trouvees. Ne tient jamais le fichier entier en memoire.
+    Renvoie (sha256, octets, caracteres, controles, compte par valeur).
+
+    `one_by_one` : chaque valeur est cherchee seule, par la recherche litterale
+    du chemin court. C'est la mesure de la RELECTURE — elle ne reutilise pas
+    l'expression qui a ecrit les masques : le producteur n'est pas son propre
+    verificateur."""
+    digest = hashlib.sha256()
+    size = 0
+    if bom_bytes:
+        digest.update(bom_bytes)
+        size += len(bom_bytes)
+    chars = 0
+    controls = 0
+    counts = [0] * len(needles)
+    # une voie = [expression, index des groupes, longueur de la plus grande valeur, report]
+    lanes = []
+    if one_by_one:
+        seen = set()
+        for index, (_, value) in enumerate(needles):
+            if value not in seen:
+                seen.add(value)
+                lanes.append([re.compile("(?P<v0>%s)" % re.escape(value)),
+                              {"v0": index}, len(value), ""])
+    else:
+        pattern, index_of = _needle_pattern(needles)
+        if pattern is not None:
+            lanes.append([pattern, index_of, max(len(value) for _, value in needles), ""])
+    for block, text in _iter_raw_text(path, bom_len, codec):
+        digest.update(block)
+        size += len(block)
+        if check_nul and b"\x00" in block:
+            raise Refused("binaire (octet NUL)")
+        chars += len(text)
+        controls += _count_controls(text)
+        for lane in lanes:
+            _, lane[3] = _mask_buffer(lane[3] + text, lane[0], lane[1], needles, counts, lane[2], False)
+    for lane in lanes:
+        if lane[3]:
+            _mask_buffer(lane[3], lane[0], lane[1], needles, counts, lane[2], True)
+    return digest.hexdigest(), size, chars, controls, counts
+
+
+def _scan_stream(path, needles):
+    """Le fichier lu par blocs : ce que le chemin court lit d'un coup.
+    Renvoie (codec, bom_len, bom_bytes, sha256, compte par valeur, caracteres)."""
+    with open(path, "rb") as fh:
+        head = fh.read(4)
+    bom = _bom_of(head)
+    candidates = [bom] if bom else [(codec, 0, b"") for codec in ("utf-8", "cp1252", "latin-1")]
+    for codec, bom_len, bom_bytes in candidates:
+        try:
+            digest, size, chars, controls, counts = _stream_pass(
+                path, codec, bom_len, bom_bytes, needles, check_nul=bom is None)
+        except UnicodeDecodeError:
+            if bom is not None:
+                raise Refused("texte illisible (BOM %s, octets invalides)" % codec)
+            continue
+        if chars and controls / chars > 0.05:
+            raise Refused("binaire (caracteres de controle)")
+        return codec, bom_len, bom_bytes, digest, counts, chars
+    raise Refused("binaire ou encodage inconnu")
+
+
+def _stream_fingerprint(digest, counts, ordered, chars):
+    """Comme `fingerprint`, sans le texte en memoire : la domination se decide
+    sur la presence d'une valeur (son compte) et sur la taille du texte."""
+    for index, (_, value) in enumerate(ordered):
+        if counts[index] and len(value) * DOMINATION_RATIO > chars:
+            return digest[:SHORT_FP_HEX], True
+    return digest, False
+
+
+def _sha256_file(path):
+    """sha256 d'un fichier lu par blocs — jamais le fichier entier en memoire."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        while True:
+            block = fh.read(STREAM_CHUNK_BYTES)
+            if not block:
+                break
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _copy_file(src, dst, mode=None, prefix=".copy-tmp-"):
+    """Copie un fichier par blocs, dans un temporaire puis remplacement : la
+    copie n'apparait complete qu'a son tour."""
+    fd, tmp_name = tempfile.mkstemp(prefix=dst.name + prefix, dir=str(dst.parent))
+    try:
+        with os.fdopen(fd, "wb") as out, open(src, "rb") as inp:
+            while True:
+                block = inp.read(STREAM_CHUNK_BYTES)
+                if not block:
+                    break
+                out.write(block)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp_name, str(dst))
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    if mode is not None:
+        os.chmod(dst, mode)
+
+
+def _write_stream(path, plan, tmp_path):
+    """Ecrit dans `tmp_path` le fichier caviarde, bloc par bloc. Renvoie
+    (sha256 de la source lue, octets ecrits)."""
+    codec, bom_len, bom_bytes = plan["codec"], plan["bom_len"], plan["bom"]
+    needles = plan["ordered"]
+    pattern, index_of = _needle_pattern(needles)
+    maxlen = max((len(value) for _, value in needles), default=0)
+    counts = [0] * len(needles)
+    digest = hashlib.sha256()
+    written = 0
+    carry = ""
+    with open(tmp_path, "wb") as out:
+        if bom_bytes:
+            out.write(bom_bytes)
+            digest.update(bom_bytes)
+            written += len(bom_bytes)
+        for block, text in _iter_raw_text(path, bom_len, codec):
+            digest.update(block)
+            masked, carry = _mask_buffer(carry + text, pattern, index_of, needles, counts, maxlen, False)
+            data = masked.encode(codec)
+            out.write(data)
+            written += len(data)
+        if carry:
+            masked, _ = _mask_buffer(carry, pattern, index_of, needles, counts, maxlen, True)
+            data = masked.encode(codec)
+            out.write(data)
+            written += len(data)
+        out.flush()
+        os.fsync(out.fileno())
+    return digest.hexdigest(), written
+
+
+def _verify_stream(path, plan):
+    """Relit le fichier ecrit et compte ce qu'il reste — chaque valeur cherchee
+    seule, comme le chemin court. Renvoie (compte par valeur, sha256, octets,
+    caracteres)."""
+    codec, bom_len, bom_bytes = plan["codec"], plan["bom_len"], plan["bom"]
+    needles = plan["ordered"]
+    digest, size, chars, controls, counts = _stream_pass(path, codec, bom_len, bom_bytes,
+                                                         needles, one_by_one=True)
+    if chars and controls / chars > 0.05:
+        raise Refused("binaire (caracteres de controle)")
+    return counts, digest, size, chars
+
+
 # --- Git : refus des fichiers suivis --------------------------------------------------
 
 
@@ -738,15 +1008,18 @@ def new_entry(path, kind):
         "restored_ok": None,
         "backup": None,
         "rehearsal": None,
+        "written": False,
+        "verified": False,
     }
 
 
-def plan_file(path, kind, skip, ordered, tracker, max_bytes, keyring_paths):
+def plan_file(path, kind, skip, ordered, tracker, max_bytes, keyring_paths, stream_bytes=0):
     """Une cible -> (entree de manifeste, plan d'ecriture ou None). Le plan porte
     de quoi ecrire sans relire ; il n'existe que pour un `would-redact` — en
     -Apply comme en dry-run, ou la repetition l'applique a une copie. Rien ne
     remonte : un refus est un statut `refused`, une erreur d'E/S un statut
-    `error`."""
+    `error`. Au-dela de `stream_bytes`, le fichier est lu par blocs : son
+    contenu n'est jamais tenu en memoire."""
     entry = new_entry(path, kind)
     if skip:
         entry["status"], entry["reason"] = "refused", skip
@@ -777,13 +1050,17 @@ def plan_file(path, kind, skip, ordered, tracker, max_bytes, keyring_paths):
             raise Refused("git indisponible — suivi versionnel non verifiable")
         if reason:
             raise Refused(reason)
-        raw = path.read_bytes()
+        streaming = bool(stream_bytes and st.st_size > stream_bytes)
+        raw = None if streaming else path.read_bytes()
     except Refused as exc:
         entry["status"], entry["reason"] = "refused", exc.reason
         return entry, None
     except OSError as exc:
         entry["status"], entry["reason"] = "error", type(exc).__name__
         return entry, None
+
+    if streaming:
+        return _plan_file_stream(path, entry, ordered, st)
 
     entry["bytes_before"] = len(raw)
     try:
@@ -816,32 +1093,106 @@ def plan_file(path, kind, skip, ordered, tracker, max_bytes, keyring_paths):
     return entry, plan
 
 
+def _plan_file_stream(path, entry, ordered, st):
+    """Un fichier trop gros pour etre tenu en memoire : le plan porte le chemin
+    par flux (codec, BOM, empreinte) au lieu du contenu. Le fichier n'est lu
+    que par blocs, et chaque lecture est refaite a l'identique au moment de
+    l'ecriture."""
+    entry["bytes_before"] = st.st_size  # avant la lecture : un refus garde la taille
+    try:
+        codec, bom_len, bom_bytes, digest, counts, chars = _scan_stream(path, ordered)
+    except Refused as exc:
+        entry["status"], entry["reason"] = "refused", exc.reason
+        return entry, None
+    except OSError as exc:
+        entry["status"], entry["reason"] = "error", type(exc).__name__
+        return entry, None
+    entry["encoding"] = codec
+    for index, (name, _) in enumerate(ordered):
+        if counts[index]:
+            entry["occurrences"][name] = entry["occurrences"].get(name, 0) + counts[index]
+    entry["occurrences_total"] = sum(entry["occurrences"].values())
+    entry["sha256_before"], entry["fingerprint_shortened"] = _stream_fingerprint(
+        digest, counts, ordered, chars)
+    if not entry["occurrences_total"]:
+        entry["status"] = "clean"
+        return entry, None
+    entry["status"] = "would-redact"
+    plan = {"stream": True, "codec": codec, "bom_len": bom_len, "bom": bom_bytes,
+            "ordered": ordered, "mode": stat.S_IMODE(st.st_mode), "sha_full": digest,
+            "expected": (st.st_size, st.st_mtime_ns, digest)}
+    return entry, plan
+
+
+def _mark_unverified(entry, exc):
+    """L'ecriture est faite, la relecture n'a pas pu l'etre : l'etat du disque
+    est connu (le masque y est), la preuve ne l'est pas. Le dire vaut mieux
+    qu'un exit qui dirait « rien ecrit » sur un fichier reellement caviarde
+    (#6011). Les occurrences restantes ne sont PAS mesurees : aucune n'est
+    declaree disparue — le total trouve est porte, comme pour une relecture
+    refusee."""
+    entry["status"] = "written-unverified"
+    entry["written"] = True
+    entry["verified"] = False
+    entry["remaining"] = entry["occurrences_total"]
+    entry["reason"] = (f"relecture impossible ({type(exc).__name__}) — le fichier porte le "
+                       "masque, la preuve (sha256 apres) manque")
+
+
 def commit_file(entry, plan, backup_dir=None):
     """Ecrit le plan, relit. Une occurrence restante est `remaining` — et, avec
     une sauvegarde verifiee, le fichier est retabli (`rolled-back`) : un geste a
     moitie fait ne reste pas sur place quand on sait le defaire."""
+    if plan.get("stream"):
+        return commit_file_stream(entry, plan, backup_dir)
     path = Path(entry["path"])
+    note = None
     try:
         write_bytes_atomically(path, plan["encode"](plan["new_text"]), plan["mode"],
                                expected=plan["expected"])
-        after = path.read_bytes()
+    except ReplacedUnfinished as exc:
+        # le fichier est remplace ; seul le mode d'origine n'a pas ete remis —
+        # dit, et la relecture suit comme pour les autres.
+        note = str(exc)
     except OSError as exc:
+        # rien n'a ete remplace : le fichier porte encore ses octets d'origine.
         entry["status"], entry["reason"] = "error", type(exc).__name__
+        return
+    except Exception as exc:
+        entry["status"], entry["reason"] = "error", type(exc).__name__
+        return
+    try:
+        after = path.read_bytes()
+    except Exception as exc:
+        # le fichier vient d'etre remplace : la relecture n'a pas pu etre faite,
+        # quelle qu'en soit la cause — une erreur d'E/S comprise (un autre
+        # processus tient le fichier). L'ecriture, elle, a eu lieu : un `error`
+        # dirait « rien ecrit » (#6011).
+        _mark_unverified(entry, exc)
         return
     entry["bytes_after"] = len(after)
     try:
         after_text, _, _ = decode_text(after)
     except Refused:
         remaining = entry["occurrences_total"]
+    except Exception as exc:
+        _mark_unverified(entry, exc)
+        return
     else:
-        remaining = sum(after_text.count(value) for _, value in plan["ordered"])
-        entry["sha256_after"], _ = fingerprint(after, after_text, plan["ordered"])
+        try:
+            remaining = sum(after_text.count(value) for _, value in plan["ordered"])
+            entry["sha256_after"], _ = fingerprint(after, after_text, plan["ordered"])
+        except Exception as exc:
+            _mark_unverified(entry, exc)
+            return
     entry["remaining"] = remaining
+    entry["written"] = True
+    entry["verified"] = True
     if remaining == 0:
-        entry["status"] = "redacted"
+        entry["status"], entry["reason"] = "redacted", note
         return
     if backup_dir is None or not entry["backup"]:
-        entry["status"] = "remaining"
+        entry["status"], entry["reason"] = "remaining", note
         return
     entry["rolled_back"] = True
     try:
@@ -862,9 +1213,101 @@ def commit_file(entry, plan, backup_dir=None):
                                  else plan["sha_full"])
 
 
-def process_file(path, kind, skip, ordered, tracker, max_bytes, apply, keyring_paths):
+def commit_file_stream(entry, plan, backup_dir=None):
+    """Ecrit le fichier par blocs, puis le relit par blocs. Le pic est celui du
+    plus grand bloc, pas celui du fichier : c'est ce qui permet de caviarder
+    une trace de plusieurs gigaoctets sur une machine ordinaire. Meme reponse
+    qu'ailleurs : une occurrence restante est `remaining`, et avec une
+    sauvegarde verifiee le fichier est retabli (`rolled-back`)."""
+    path = Path(entry["path"])
+    tmp = None
+    replaced = False
+    try:
+        fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".redact-tmp-", dir=str(path.parent))
+        os.close(fd)
+        tmp = Path(tmp_name)
+        digest, written = _write_stream(path, plan, tmp)
+        current = path.stat()
+        if (current.st_size, current.st_mtime_ns, digest) != plan["expected"]:
+            raise OSError("fichier modifie pendant le caviardage")
+        os.replace(str(tmp), str(path))
+        replaced = True
+        tmp = None
+    except OSError as exc:
+        if not replaced:
+            if tmp is not None:
+                try:
+                    os.unlink(str(tmp))
+                except OSError:
+                    pass
+            entry["status"], entry["reason"] = "error", type(exc).__name__
+            return
+        _mark_unverified(entry, exc)
+        return
+    except Exception as exc:
+        if not replaced:
+            if tmp is not None:
+                try:
+                    os.unlink(str(tmp))
+                except OSError:
+                    pass
+            entry["status"], entry["reason"] = "error", type(exc).__name__
+            return
+        _mark_unverified(entry, exc)
+        return
+    note = None
+    if plan["mode"] is not None:
+        try:
+            os.chmod(path, plan["mode"])
+        except OSError as exc:
+            # le fichier est remplace ; seul le mode d'origine n'a pas ete remis
+            note = f"fichier remplace, mode d'origine non remis ({type(exc).__name__})"
+    entry["bytes_after"] = written
+    try:
+        counts, digest_after, size, chars = _verify_stream(path, plan)
+    except Refused:
+        remaining = entry["occurrences_total"]
+    except Exception as exc:
+        _mark_unverified(entry, exc)
+        return
+    else:
+        # taille et empreinte sont celles du fichier RELU, pas celles qu'on croit
+        # avoir ecrites : un ecrivain concurrent a pu suivre le remplacement.
+        entry["bytes_after"] = size
+        remaining = sum(counts)
+        entry["sha256_after"], _ = _stream_fingerprint(digest_after, counts, plan["ordered"], chars)
+    entry["remaining"] = remaining
+    entry["written"] = True
+    entry["verified"] = True
+    if remaining == 0:
+        entry["status"], entry["reason"] = "redacted", note
+        return
+    if backup_dir is None or not entry["backup"]:
+        entry["status"], entry["reason"] = "remaining", note
+        return
+    entry["rolled_back"] = True
+    backup = backup_dir / entry["backup"]
+    try:
+        _copy_file(backup, path, plan["mode"], prefix=".rollback-tmp-")
+        entry["restored_ok"] = _sha256_file(path) == plan["sha_full"]
+    except OSError as exc:
+        entry["restored_ok"] = False
+        entry["reason"] = (f"retablissement echoue ({type(exc).__name__}) — sauvegarde : "
+                           f"{entry['backup']}")
+    entry["status"] = "rolled-back"
+    if entry["restored_ok"]:
+        entry["remaining"] = entry["occurrences_total"]
+        # la taille decrit le fichier retabli (celui du plan), pas la reecriture ecartee
+        entry["bytes_after"] = plan["expected"][0]
+        entry["sha256_after"] = (entry["sha256_before"] if entry["fingerprint_shortened"]
+                                 else plan["sha_full"])
+
+
+def process_file(path, kind, skip, ordered, tracker, max_bytes, apply, keyring_paths,
+                stream_bytes=0):
     """Le chemin court d'un seul fichier (appel direct, tests) : plan puis ecriture."""
-    entry, plan = plan_file(path, kind, skip, ordered, tracker, max_bytes, keyring_paths)
+    entry, plan = plan_file(path, kind, skip, ordered, tracker, max_bytes, keyring_paths,
+                            stream_bytes)
     if plan is not None and apply:
         commit_file(entry, plan)
     return entry
@@ -884,7 +1327,7 @@ def write_bytes_atomically(path, data, mode=None, prefix=".redact-tmp-", expecte
             os.fsync(fh.fileno())
         if expected is not None:
             current = path.stat()
-            if (current.st_size, current.st_mtime_ns, sha256_hex(path.read_bytes())) != expected:
+            if (current.st_size, current.st_mtime_ns, _sha256_file(path)) != expected:
                 raise OSError("fichier modifie pendant le caviardage")
         os.replace(tmp_name, str(path))
     except BaseException:
@@ -894,7 +1337,11 @@ def write_bytes_atomically(path, data, mode=None, prefix=".redact-tmp-", expecte
             pass
         raise
     if mode is not None:
-        os.chmod(path, mode)
+        try:
+            os.chmod(path, mode)
+        except OSError as exc:
+            raise ReplacedUnfinished(
+                f"fichier remplace, mode d'origine non remis ({type(exc).__name__})") from exc
 
 
 def normkey(path):
@@ -976,9 +1423,14 @@ def backup_phase(entries, plans, backup_dir, targets):
         backup = mirror_path(backup_dir, Path(entry["path"]), targets, bases)
         try:
             backup.parent.mkdir(parents=True, exist_ok=True)
-            write_bytes_atomically(backup, plan["raw"], prefix=".backup-tmp-")
-            if sha256_hex(backup.read_bytes()) != plan["sha_full"]:
-                raise Refused("sauvegarde non verifiee (sha256 different) — rien ecrit")
+            if plan.get("stream"):
+                _copy_file(Path(entry["path"]), backup)
+                if _sha256_file(backup) != plan["sha_full"]:
+                    raise Refused("sauvegarde non verifiee (sha256 different) — rien ecrit")
+            else:
+                write_bytes_atomically(backup, plan["raw"], prefix=".backup-tmp-")
+                if sha256_hex(backup.read_bytes()) != plan["sha_full"]:
+                    raise Refused("sauvegarde non verifiee (sha256 different) — rien ecrit")
         except Refused as exc:
             entry["status"], entry["reason"] = "refused", exc.reason
         except OSError as exc:
@@ -999,28 +1451,49 @@ def rehearse_tree(entries, plans, side, targets):
         copy = mirror_path(side, Path(entry["path"]), targets, bases)
         try:
             copy.parent.mkdir(parents=True, exist_ok=True)
-            write_bytes_atomically(copy, plan["raw"], prefix=".copy-tmp-")
-            if sha256_hex(copy.read_bytes()) != plan["sha_full"]:
-                raise Refused("copie de repetition non verifiee (sha256 different) — rien ecrit")
-            write_bytes_atomically(copy, plan["encode"](plan["new_text"]), prefix=".redact-tmp-")
-            after = copy.read_bytes()
+            if plan.get("stream"):
+                # le chemin par flux : la copie est faite bloc par bloc, le
+                # masque y est applique par blocs, la copie est relue par blocs.
+                _copy_file(Path(entry["path"]), copy)
+                if _sha256_file(copy) != plan["sha_full"]:
+                    raise Refused("copie de repetition non verifiee (sha256 different) — rien ecrit")
+                tmp = copy.parent / (copy.name + ".redact-tmp-")
+                try:
+                    _write_stream(copy, plan, tmp)
+                    os.replace(str(tmp), str(copy))
+                finally:
+                    if tmp.exists():
+                        try:
+                            os.unlink(str(tmp))
+                        except OSError:
+                            pass
+                counts, digest, size, chars = _verify_stream(copy, plan)
+                remaining, reread_ok, after_sha = sum(counts), True, digest
+            else:
+                write_bytes_atomically(copy, plan["raw"], prefix=".copy-tmp-")
+                if sha256_hex(copy.read_bytes()) != plan["sha_full"]:
+                    raise Refused("copie de repetition non verifiee (sha256 different) — rien ecrit")
+                write_bytes_atomically(copy, plan["encode"](plan["new_text"]), prefix=".redact-tmp-")
+                after = copy.read_bytes()
         except Refused as exc:
             entry["status"], entry["reason"] = "refused", exc.reason
             continue
         except OSError as exc:
             entry["status"], entry["reason"] = "error", type(exc).__name__
             continue
-        try:
-            after_text, _, _ = decode_text(after)
-        except Refused:
-            remaining, reread_ok = entry["occurrences_total"], False
-        else:
-            remaining, reread_ok = sum(after_text.count(value) for _, value in plan["ordered"]), True
+        if not plan.get("stream"):
+            try:
+                after_text, _, _ = decode_text(after)
+            except Refused:
+                remaining, reread_ok = entry["occurrences_total"], False
+            else:
+                remaining, reread_ok = sum(after_text.count(value) for _, value in plan["ordered"]), True
+            after_sha = sha256_hex(after)
         entry["rehearsal"] = {
             "copy": copy.relative_to(side).as_posix(),
             "occurrences_after": remaining,
             "reread_ok": reread_ok,
-            "copy_sha256_after": sha256_hex(after),
+            "copy_sha256_after": after_sha,
             "verified": remaining == 0 and reread_ok,
         }
         if not entry["rehearsal"]["verified"]:
@@ -1030,14 +1503,19 @@ def rehearse_tree(entries, plans, side, targets):
 
 
 def redact_tree(targets, ordered, max_bytes, apply, keyring_paths, backup_dir=None,
-                rehearse_dir=None):
+                rehearse_dir=None, stream_bytes=0, entries=None):
     """Deux phases : lire et decider tout, puis sauvegarder tout, puis ecrire tout.
     Une sauvegarde entre deux ecritures laisserait les fichiers suivants sans
-    point de restauration."""
+    point de restauration. Au-dela de `stream_bytes`, un fichier est lu et ecrit
+    par blocs : son contenu n'est jamais tenu en memoire. `entries` : liste
+    remplie en place — ce qui est etabli l'est reste si une exception interrompt
+    l'arbre (#6011)."""
     tracker = Tracker()
-    entries, plans = [], {}
+    entries = [] if entries is None else entries
+    plans = {}
     for path, kind, skip in iter_targets(targets):
-        entry, plan = plan_file(path, kind, skip, ordered, tracker, max_bytes, keyring_paths)
+        entry, plan = plan_file(path, kind, skip, ordered, tracker, max_bytes, keyring_paths,
+                                stream_bytes)
         entries.append(entry)
         if plan is not None:
             plans[id(entry)] = plan
@@ -1091,11 +1569,20 @@ def print_report(outlet, mode, secrets, notes, entries, targets, side=None, side
             outlet.out(f"[REDACTED] {path} — {entry['occurrences_total']} occurrence(s) "
                        f"remplacee(s){describe(entry)} — sha256 avant="
                        f"{entry['sha256_before']} apres={entry['sha256_after']}"
-                       + (f" — sauvegarde : {entry['backup']}" if entry["backup"] else ""))
+                       + (f" — sauvegarde : {entry['backup']}" if entry["backup"] else "")
+                       + (f" — {entry['reason']}" if entry["reason"] else ""))
         elif entry["status"] == "rolled-back":
             outlet.out(f"[ROLLED-BACK] {path} — reecriture laissee : {entry['remaining']} "
                        f"occurrence(s) restante(s) — retabli depuis {entry['backup']} "
                        f"({'octets identiques' if entry['restored_ok'] else 'RETABLISSEMENT NON VERIFIE'})")
+        elif entry["status"] == "written-unverified":
+            outlet.out(f"[WRITTEN-UNVERIFIED] {path} — {entry['occurrences_total']} "
+                       f"occurrence(s) remplacee(s){describe(entry)} — {entry['reason']} ; "
+                       "occurrences restantes : NON MESUREES")
+        elif entry["status"] == "interrupted":
+            outlet.out(f"[INTERRUPTED] {path} — {entry['occurrences_total']} occurrence(s) "
+                       f"trouvee(s){describe(entry)} — {entry['reason']} ; occurrences "
+                       "restantes : NON MESUREES")
         else:
             outlet.out(f"[REMAINING] {path} — {entry['occurrences_total']} occurrence(s) "
                        f"remplacee(s), {entry['remaining']} restante(s){describe(entry)} — "
@@ -1104,19 +1591,30 @@ def print_report(outlet, mode, secrets, notes, entries, targets, side=None, side
     head = (f"Resume : {totals['targets']} cible(s), {totals['files_scanned']} fichier(s) vu(s), "
             f"{totals['dirs_refused']} dossier(s) refuse(s) — ")
     if mode == "apply":
+        # ce qui a ete mesure : les fichiers relus. Le reste (fichiers reecrits
+        # sans relecture possible) est compte, et dit non mesure.
+        measured = totals["occurrences_remaining"] - totals["occurrences_unmeasured"]
         outlet.out(
             head + f"{totals['files_redacted']} caviarde(s), {totals['files_rolled_back']} "
             f"retabli(s), {totals['files_clean']} "
             f"propre(s), {totals['files_refused']} refuse(s), {totals['files_errors']} en "
-            f"erreur, {totals['files_remaining']} avec occurrence restante ; "
+            f"erreur, {totals['files_remaining']} avec occurrence restante, "
+            f"{totals['files_written_unverified']} ecrit(s) non verifie(s) ; "
             f"{totals['occurrences_replaced']} occurrence(s) remplacee(s), "
-            f"{totals['occurrences_remaining']} restante(s).")
+            f"{measured} restante(s).")
         if side is not None:
             outlet.out(f"Sauvegarde : {side} — elle PORTE les valeurs : la detruire apres "
                        "verification.")
         outlet.out(
             f"Relecture post-ecriture : {totals['files_redacted'] + totals['files_remaining']} "
-            f"fichier(s) relu(s), {totals['occurrences_remaining']} occurrence(s) restante(s).")
+            f"fichier(s) relu(s), {measured} occurrence(s) restante(s).")
+        if totals["files_written_unverified"]:
+            outlet.out(
+                f"ATTENTION : {totals['files_written_unverified']} fichier(s) ont ete reecrits "
+                "sans relecture possible — ils portent le masque, mais la preuve (sha256 "
+                f"apres) manque et {totals['occurrences_unmeasured']} occurrence(s) "
+                "restante(s) NE SONT PAS MESUREES : les relire avant de les declarer "
+                "caviardes.")
     else:
         close = ("Aucune ecriture sur les cibles." if mode == "rehearse" else "Aucune ecriture.")
         verb = "caviarde(s) sur copie" if mode == "rehearse" else "a caviarder"
@@ -1129,7 +1627,8 @@ def print_report(outlet, mode, secrets, notes, entries, targets, side=None, side
 def summarize(entries, target_count):
     """Totaux du manifeste. Chaque fichier porte exactement un statut : leur
     somme egale `files_scanned` (en -Apply, `would-redact` vaut 0 ; en dry-run et
-    en repetition, `redacted`, `remaining` et `rolled-back` valent 0)."""
+    en repetition, `redacted`, `remaining` et `rolled-back` valent 0 ;
+    `interrupted` ne vient que d'un geste interrompu par une exception)."""
     files = [e for e in entries if e["kind"] == "file"]
 
     def count(status):
@@ -1145,17 +1644,34 @@ def summarize(entries, target_count):
         "files_errors": count("error"),
         "files_remaining": count("remaining"),
         "files_rolled_back": count("rolled-back"),
+        "files_written_unverified": count("written-unverified"),
+        "files_interrupted": count("interrupted"),
         "dirs_refused": sum(1 for e in entries if e["kind"] == "dir"),
         "occurrences_replaced": sum(e["occurrences_total"] for e in files
-                                    if e["status"] in ("redacted", "remaining")),
+                                    if e["status"] in ("redacted", "remaining",
+                                                       "written-unverified")),
         "occurrences_found": sum(e["occurrences_total"] for e in files
                                  if e["status"] == "would-redact"),
         "occurrences_remaining": sum(e["remaining"] for e in files
-                                     if e["status"] in ("remaining", "rolled-back")),
+                                     if e["status"] in ("remaining", "rolled-back",
+                                                        "written-unverified",
+                                                        "interrupted")),
+        # la part de `occurrences_remaining` qui n'A PAS ETE MESUREE : celle des
+        # fichiers reecrits sans relecture possible, et celle des fichiers dont
+        # le geste a ete interrompu. Elle est comptee ci-dessus (rien n'est
+        # declare disparu) et nommee ici (rien n'est declare reste).
+        "occurrences_unmeasured": sum(e["remaining"] for e in files
+                                      if e["status"] in ("written-unverified",
+                                                         "interrupted")),
     }
 
 
 def exit_code(entries):
+    # `written-unverified` passe devant : l'ecriture a eu lieu, la preuve
+    # n'a pas pu etre faite — c'est plus qu'un echec, et l'appelant doit le
+    # dire (EXIT_UNVERIFIED).
+    if any(e["status"] == "written-unverified" for e in entries):
+        return EXIT_UNVERIFIED
     if any(e["status"] in ("remaining", "rolled-back") for e in entries):
         return EXIT_REMAINING
     if any(e["status"] == "error" for e in entries):
@@ -1165,7 +1681,8 @@ def exit_code(entries):
     return EXIT_OK
 
 
-def build_manifest(args, mode, secrets, notes, sources, targets, entries, code, side=None):
+def build_manifest(args, mode, secrets, notes, sources, targets, entries, code, side=None,
+                   interrupted=None):
     manifest = {
         "tool": TOOL,
         "schema": SCHEMA,
@@ -1183,6 +1700,10 @@ def build_manifest(args, mode, secrets, notes, sources, targets, entries, code, 
     }
     if side is not None:
         manifest["rehearse_dir" if mode == "rehearse" else "backup_dir"] = str(side)
+    if interrupted is not None:
+        # Le geste n'a pas ete jusqu'au bout : tout fichier des cibles qui n'a pas
+        # d'entree ici n'a PAS ETE EXAMINE, et `written: null` dit « non etabli ».
+        manifest["interrupted"] = interrupted
     return manifest
 
 
@@ -1245,9 +1766,40 @@ def run(args, outlet):
     manifest_path = (manifest_target(args, keyring_paths)
                      if args.apply or args.manifest or args.rehearse else None)
     max_bytes = int(args.max_size_mb * 1024 * 1024)
-    entries = redact_tree(targets, ordered, max_bytes, args.apply, keyring_paths,
-                          backup_dir=side if mode == "apply" else None,
-                          rehearse_dir=side if mode == "rehearse" else None)
+    stream_bytes = int(getattr(args, "stream_above_mb", STREAM_DEFAULT_MB) * 1024 * 1024)
+    entries = []
+    try:
+        redact_tree(targets, ordered, max_bytes, args.apply, keyring_paths,
+                    backup_dir=side if mode == "apply" else None,
+                    rehearse_dir=side if mode == "rehearse" else None,
+                    stream_bytes=stream_bytes, entries=entries)
+    except Exception as exc:
+        # Un echec inattendu ne doit pas faire perdre la preuve : le manifeste
+        # est ecrit malgre tout, avec ce qui est etabli (#6011). Un fichier dont
+        # le geste n'a pas termine porte `interrupted` — en -Apply, ecrit ou non :
+        # le manifeste ne le dit pas (`written: null`), il ne dit pas « rien
+        # ecrit ».
+        outlet.err(f"[ERROR] caviardage interrompu ({type(exc).__name__}) — l'etat du disque "
+                   "n'est pas etabli pour toutes les cibles ; le manifeste dit ce qui l'est")
+        for entry in entries:
+            if entry["status"] == "would-redact":
+                entry["status"] = "interrupted"
+                entry["reason"] = f"geste interrompu ({type(exc).__name__})"
+                if mode == "apply":
+                    entry["written"] = None
+                    entry["remaining"] = entry["occurrences_total"]
+                    entry["reason"] += " — ecrit ou non : non etabli"
+        code = EXIT_INSTRUMENT
+        if manifest_path is not None:
+            manifest = build_manifest(args, mode, secrets, notes, sources, targets, entries, code,
+                                      side, interrupted=type(exc).__name__)
+            try:
+                path = write_manifest(manifest_path, outlet, manifest)
+            except OSError:
+                pass
+            else:
+                outlet.out(f"Manifeste : {path}")
+        return code
     print_report(outlet, mode, secrets, notes, entries, targets, side, side_label)
     code = exit_code(entries)
     if manifest_path is not None:
@@ -1299,6 +1851,10 @@ def build_parser():
     parser.add_argument("--max-size-mb", type=float, default=DEFAULT_MAX_MB, metavar="N",
                         help="taille au-dela de laquelle un fichier est refuse (defaut : "
                              f"{DEFAULT_MAX_MB})")
+    parser.add_argument("--stream-above-mb", type=float, default=STREAM_DEFAULT_MB, metavar="N",
+                        help="taille au-dela de laquelle un fichier est lu, ecrit et relu par "
+                             "blocs — son contenu n'est jamais tenu en memoire (defaut : "
+                             f"{STREAM_DEFAULT_MB})")
     return parser
 
 
