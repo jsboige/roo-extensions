@@ -55,6 +55,14 @@
     must honour #1357's 5 min chain budget -- and a relay entry that is
     absent outright reports SERVER-MISSING, like the transport predicate.
 
+    Test 4b pins the PATH of the roo-state-manager hop. The host proxy on
+    :9091 (sparfenyuk) serves each named server under /servers/<name>/mcp
+    and answers 404 on /<name>/mcp, the form of the TBXark proxy it
+    replaced. The template kept the old form while the live config had the
+    new one (measured 31/12 on ai-01): a deploy from the template would
+    have cut roo-state-manager for every remote client, with no error at
+    load. sk-agent is not concerned: it is its own server, on /mcp.
+
     Test 5 pins the OTHER half of #5799: the base image version. The form
     above is only correct for a v1.x base, so the Dockerfile must pin its
     base by TAG AND DIGEST, and the version it pins decides the form the
@@ -201,7 +209,7 @@ $canonical = @'
       "timeout": "900s"
     },
     "roo-state-manager": {
-      "url": "http://host.docker.internal:9091/roo-state-manager/mcp",
+      "url": "http://host.docker.internal:9091/servers/roo-state-manager/mcp",
       "transportType": "streamable-http",
       "timeout": "780s"
     }
@@ -322,7 +330,7 @@ $ttCanonical = @'
       "transportType": "streamable-http"
     },
     "roo-state-manager": {
-      "url": "http://host.docker.internal:9091/roo-state-manager/mcp",
+      "url": "http://host.docker.internal:9091/servers/roo-state-manager/mcp",
       "transportType": "streamable-http"
     }
   }
@@ -367,6 +375,46 @@ foreach ($pair in @(
     Assert-Equal $pair.Name $pair.Verdict (Get-TransportVerdict $ttMutPath 'roo-state-manager')
 }
 [System.IO.File]::Delete($ttMutPath)
+
+# ============================================================================
+# Test 4b: the roo-state-manager hop uses the path the host proxy serves.
+# Same discipline as above: one predicate, run on the shipped template, then
+# on mutants of that template -- the first one is the defect itself.
+# ============================================================================
+Write-Host "`n=== Test 4b: path of the roo-state-manager hop ===" -ForegroundColor Cyan
+
+function Get-HopPathVerdict {
+    param([string]$Path, [string]$ServerName)
+    if (-not (Test-Path $Path)) { return 'PARSE-ERROR' }
+    $raw = [System.IO.File]::ReadAllText((Resolve-Path $Path))
+    $obj = $null
+    try { $obj = $raw | ConvertFrom-Json } catch { return 'PARSE-ERROR' }
+    if ($null -eq $obj.mcpServers) { return 'PARSE-ERROR' }
+    $entry = $obj.mcpServers.$ServerName
+    if ($null -eq $entry) { return 'SERVER-MISSING' }
+    $uri = $null
+    if (-not [System.Uri]::TryCreate("$($entry.url)", [System.UriKind]::Absolute, [ref]$uri)) { return 'NOT-A-URL' }
+    # -cne: a path is case-sensitive for the server, not for PowerShell -ne.
+    if ($uri.AbsolutePath -cne "/servers/$ServerName/mcp") { return 'WRONG-PATH' }
+    return 'OK'
+}
+
+Assert-Equal 'shipped template path [roo-state-manager]' 'OK' (Get-HopPathVerdict $TemplatePath 'roo-state-manager')
+
+$hopCases = @(
+    @{ Name = 'path without /servers/ (404 on the host proxy)'; Verdict = 'WRONG-PATH'; Url = 'http://host.docker.internal:9091/roo-state-manager/mcp' },
+    @{ Name = 'path in another case';                           Verdict = 'WRONG-PATH'; Url = 'http://host.docker.internal:9091/Servers/roo-state-manager/mcp' },
+    @{ Name = 'path of another server';                         Verdict = 'WRONG-PATH'; Url = 'http://host.docker.internal:9091/servers/sk-agent/mcp' },
+    @{ Name = 'url emptied';                                    Verdict = 'NOT-A-URL';  Url = '' }
+)
+$hopMutPath = Join-Path $tmpDir 'mcp-proxy-template-hop-path.mutant.json'
+foreach ($c in $hopCases) {
+    $hopDoc = Get-Content $TemplatePath -Raw | ConvertFrom-Json
+    $hopDoc.mcpServers.'roo-state-manager'.url = $c.Url
+    [System.IO.File]::WriteAllText($hopMutPath, ($hopDoc | ConvertTo-Json -Depth 10), [System.Text.UTF8Encoding]::new($false))
+    Assert-Equal $c.Name $c.Verdict (Get-HopPathVerdict $hopMutPath 'roo-state-manager')
+}
+[System.IO.File]::Delete($hopMutPath)
 
 # ============================================================================
 # Test 5: the base image is pinned, and the form follows the pinned version.
