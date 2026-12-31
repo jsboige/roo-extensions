@@ -3638,6 +3638,16 @@ const PS_ENV_CMDLET_KIND = {
 // sur la fin faisait payer O(texte) par verbe sur un texte a verbes nombreux.
 const PS_ENV_NAMES_ONLY_RE =
   /\s*\)?\s*(?:\.\s*(?:PSObject\s*\.\s*Properties\s*(?:\.\s*Name\b|\|[^;|\n]*(?:ExpandProperty|Expand-Property|-Expand)\s+Name\b)|Keys\b|Property\b|Name\b|GetValue(?:Kind|Names)\s*\()|\|[^;|\n]*?(?:ExpandProperty|Expand-Property|-Expand)\s+Name\b)/iy;
+// Projection « noms seuls » d'un bloc de pipeline : `| ForEach-Object { $_.Name }`
+// et son alias `%` (revue ai-01 du 31/12, #5912 : faux refus 4). Collee,
+// testee a la fin de l'appel du verbe, comme la projection precedente.
+// `{ $_.Value }`, `{ $_ }`, `"$($_.Name)=$($_.Value)"` n'y correspondent pas :
+// la valeur y sortirait.
+const PS_ENV_NAMES_ONLY_PIPE_RE = /\s*\|\s*(?:foreach-object|%)\s*\{\s*\$_\s*\.\s*Name\s*\}(?=\s*[;|)]|\s*$)/iy;
+function psEnvNamesOnlyPipe(text, at) {
+  PS_ENV_NAMES_ONLY_PIPE_RE.lastIndex = at;
+  return PS_ENV_NAMES_ONLY_PIPE_RE.test(text);
+}
 // Valeur NOMMEE d'une cle : `.GetValue('<NOM>')` rend la valeur de ce nom --
 // refusee quand le nom ressemble a un secret ET que la valeur est affichee
 // (revue ai-01 du 31/12, point 5). Un nom qui n'est pas un secret passe.
@@ -3857,6 +3867,68 @@ function psPipelineEndsWithNull(text, from) {
   return /\|[^|]*\bout-null\b/i.test(text.slice(from, end));
 }
 
+// Queue d'une lecture : ou finit l'EXPRESSION lue, et quel membre la suit
+// (revue ai-01 du 31/12, #5912 : faux refus 2 et 3). Un appel porte ses
+// arguments APRES son nom : dans `[Environment]::GetEnvironmentVariable('X','User')
+// -ne $null`, le mot qui decide est celui d'apres la parenthese fermante, pas
+// le premier argument. Les parentheses qui ferment un groupe autour de la
+// lecture sont franchises (`(<lecture>).Length`). `member` : le membre qui
+// suit la lecture (`Length`), ou null. Rend null quand l'occurrence n'est ni
+// un appel suivi de sa liste d'arguments, ni une lecture `$env:`.
+const PS_READ_TAIL_VAR_RE = /\$(?:env:[A-Za-z_][A-Za-z0-9_]*|\{env:[^}]*\})/iy;
+const PS_READ_TAIL_STATIC_RE = /\]\s*::\s*GetEnvironmentVariable$/i;
+const PS_READ_TAIL_MEMBER_RE = /\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)/y;
+// Un membre qui rend un NOMBRE : la valeur ne sort pas.
+const PS_READ_LENGTH_MEMBER_RE = /^(?:length|count|longlength)$/i;
+function psReadTail(text, index, occ) {
+  const host = occ.host;
+  let after;
+  let call = false;
+  if (PS_READ_TAIL_STATIC_RE.test(text.slice(host.start, host.end))) {
+    let open = host.end;
+    while (open < text.length && (text[open] === " " || text[open] === "\t")) open += 1;
+    if (text[open] !== "(") return null;
+    const close = psEnvStaticCall(text, open);
+    if (close >= text.length || text[close] !== ")") return null;
+    after = close + 1;
+    call = true;
+  } else {
+    PS_READ_TAIL_VAR_RE.lastIndex = index;
+    const m = PS_READ_TAIL_VAR_RE.exec(text);
+    if (m === null) return null;
+    after = index + m[0].length;
+  }
+  let closers = 0;
+  for (;;) {
+    let j = after;
+    while (j < text.length && (text[j] === " " || text[j] === "\t")) j += 1;
+    if (text[j] !== ")") break;
+    after = j + 1;
+    closers += 1;
+  }
+  PS_READ_TAIL_MEMBER_RE.lastIndex = after;
+  const mm = PS_READ_TAIL_MEMBER_RE.exec(text);
+  if (mm === null) return { after: after, call: call, closers: closers, member: null };
+  return {
+    after: mm.index + mm[0].length,
+    call: call,
+    closers: closers,
+    member: mm[1],
+  };
+}
+
+// Premier mot qui commence a `at` ou apres (les mots sont tries).
+function psWordFrom(items, at) {
+  let lo = 0;
+  let hi = items.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (items[mid].start < at) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo < items.length ? items[lo] : null;
+}
+
 // La valeur est-elle AFFICHEE ? Fail-closed : sans mot reconnu, on affiche.
 // Revue ai-01 du 31/12, point 4 : LIRE n'est pas AFFICHER. Un test, un cast,
 // une affectation, un argument de programme : la valeur est LUE. Un puits
@@ -3898,6 +3970,19 @@ function psEnvIsDisplayed(text, index, items) {
     if (occ.prev !== null && PS_UNARY_RE.test(occ.prev.value)) return false;
     // Une affectation a une variable, un operateur de TEST : la valeur est lue.
     if (psInAssignment(occ)) return false;
+    // Faux refus 2 et 3 (revue ai-01 du 31/12, #5912) : `.Length` rend un
+    // NOMBRE ; derriere la liste d'arguments d'un appel (ou un groupe ferme),
+    // un operateur de TEST compare le resultat. La valeur ne sort pas. Tout
+    // autre membre (`.Trim()`, `.Substring()`) garde la regle ci-dessous.
+    const tail = psReadTail(text, index, occ);
+    if (tail !== null && tail.after >= occ.host.end) {
+      if (tail.member !== null) {
+        if (PS_READ_LENGTH_MEMBER_RE.test(tail.member)) return false;
+      } else if (tail.call || tail.closers > 0) {
+        const w = psWordFrom(items, tail.after);
+        if (w !== null && PS_TEST_OPERATORS.has(String(w.value).toLowerCase())) return false;
+      }
+    }
     if (PS_TEST_OPERATORS.has(prev) || PS_TEST_OPERATORS.has(next)) return false;
     // Cle de litteral (`@{ Cle = <valeur> }`) : ce qui decide de l'affichage
     // est le LITTERAL, pas la cle ; on remonte a son `@`.
@@ -4025,7 +4110,7 @@ function scanPsEnvText(text) {
       budget -= reg.end - from;
       regEnd = reg.end;
       PS_ENV_NAMES_ONLY_RE.lastIndex = reg.end;
-      namesOnly = PS_ENV_NAMES_ONLY_RE.test(text);
+      namesOnly = PS_ENV_NAMES_ONLY_RE.test(text) || psEnvNamesOnlyPipe(text, reg.end);
       f = envCallFacts(envPsWords(reg.text));
       if (budget < 0) sharedFacts = envCallFacts(envPsWords(text.slice(from)));
     }
@@ -4540,6 +4625,113 @@ function psRegionSource(text, w, list, tainted, sources) {
   return null;
 }
 
+// La SORTIE d'une requete web ne porte pas les en-tetes qu'on lui donne
+// (revue ai-01 du 31/12, #5912 : faux refus 1). `$tok = $env:GH_TOKEN;
+// $r = Invoke-WebRequest … -Headers @{ Authorization = "Bearer $tok" }` : la
+// cmdlet recoit le jeton comme ARGUMENT, `$r` recoit la REPONSE. Etroit, par
+// construction : (1) la valeur de l'affectation est l'appel NU d'une cmdlet de
+// requete -- ni pipeline, ni expression ; (2) AUCUN mot a risque dans l'appel
+// (un puits, un transporteur, un interprete ou un shell, `-PassThru`, un
+// autre `Invoke-*`) : l'expression imbriquee qui afficherait la valeur reste
+// refusee ; (3) la commande n'est pas definie dans le texte (une fonction, un
+// alias) ; (4) CHAQUE valeur suivie de l'appel est un argument de `-Headers`
+// -- dans l'URL (`-Uri "…?t=$tok"`) ou le corps, elle reste suivie : la
+// reponse rend l'URL demandee.
+const PS_OUTPUT_REQUEST_CMDS = new Set(["invoke-webrequest", "invoke-restmethod", "iwr", "irm"]);
+const PS_OUTPUT_MAX_JUDGE = 32;
+const PS_OUTPUT_WORD_RE = /[A-Za-z_][A-Za-z0-9_-]*/g;
+const PS_OUTPUT_RISK_PREFIX =
+  /^(?:write|out|format|convertto|export|select|foreach|where|measure|print|puts|powershell|wscript|cscript|mshta|rundll32|regsvr32|invoke-)/;
+const PS_OUTPUT_RISK_EXACT = new Set([
+  "sh", "bash", "zsh", "wsl", "cmd", "iex", "cat", "echo", "tee", "sort", "group",
+  "node", "python", "python3", "pythonw", "py", "perl", "ruby", "php", "pwsh",
+  ]);
+const PS_OUTPUT_PASSTHRU_RE = /^pa(?:s(?:s(?:t(?:h(?:r(?:u?)?)?)?)?)?)?$/;
+function psOutputRiskWord(word) {
+  const w = word.toLowerCase();
+  return PS_OUTPUT_RISK_PREFIX.test(w) || PS_OUTPUT_RISK_EXACT.has(w) || PS_OUTPUT_PASSTHRU_RE.test(w);
+}
+
+// La commande est-elle definie dans le texte (une fonction, un filtre, un alias) ?
+function psDefinesCommand(text, name) {
+  return new RegExp(
+    "(?:^|[\\s;|({}])(?:(?:function|filter|workflow|configuration)\\s+" + name +
+    "(?![A-Za-z0-9_-])|(?:set-alias|new-alias|sal|nal)\\s+(?:-name\\s+)?" + name +
+    "(?![A-Za-z0-9_-]))", "i").test(text);
+}
+
+// Le parametre qui precede une position dans un appel -- le dernier `-Nom` lu
+// a la profondeur 0, chaines sautees -- est-il `-Headers` ?
+function psParamIsHeaders(text, from, at) {
+  let depth = 0;
+  let param = "";
+  let i = from;
+  while (i < at) {
+    const c = text[i];
+    if (c === "'" || c === '"') {
+      const e = psSkipQuoted(text, i, c);
+      if (e > at) break;
+      i = e;
+      continue;
+    }
+    if (c === "`") { i += 2; continue; }
+    if (c === "{" || c === "(" || c === "[") { depth += 1; i += 1; continue; }
+    if (c === "}" || c === ")" || c === "]") { if (depth > 0) depth -= 1; i += 1; continue; }
+    if (depth === 0 && c === "-" && /[A-Za-z]/.test(text[i + 1] || "") &&
+        (i === from || /[\s(]/.test(text[i - 1]))) {
+      let j = i + 1;
+      while (j < at && /[A-Za-z]/.test(text[j])) j += 1;
+      param = text.slice(i + 1, j);
+      i = j;
+      continue;
+    }
+    i += 1;
+  }
+  return /^h(?:e(?:a(?:d(?:e(?:r(?:s)?)?)?)?)?)?$/i.test(param);
+}
+
+// L'affectation dont la region porte une source est-elle une requete web dont
+// les valeurs suivies ne sont que des en-tetes ? Alors la variable ne porte pas
+// la valeur.
+function psOutputIsHeadersOnly(text, w, list, tainted, sources, state) {
+  if (w.op !== "=" || w.valueTo < 0) return false;
+  const from = w.valueFrom;
+  const to = w.valueTo;
+  let i = from;
+  while (i < to && (text[i] === " " || text[i] === "\t")) i += 1;
+  const nm = /^[A-Za-z][A-Za-z-]*/.exec(text.slice(i, Math.min(to, i + 24)));
+  if (nm === null || !PS_OUTPUT_REQUEST_CMDS.has(nm[0].toLowerCase())) return false;
+  state.out += 1;
+  if (state.out > PS_OUTPUT_MAX_JUDGE) return false;   // fail-closed au-dela
+  const region = text.slice(i + nm[0].length, to);
+  if (region.indexOf("|") !== -1) return false;
+  PS_OUTPUT_WORD_RE.lastIndex = 0;
+  let wm;
+  while ((wm = PS_OUTPUT_WORD_RE.exec(region)) !== null) {
+    if (psOutputRiskWord(wm[0])) return false;
+  }
+  if (psDefinesCommand(text, nm[0])) return false;
+  let seen = false;
+  for (const s of sources) {
+    if (s.at < i) continue;
+    if (s.at >= to) break;
+    if (s.end !== undefined && s.end >= 0 && !psTaintCarries(text, { at: s.at, end: s.end })) continue;
+    seen = true;
+    if (!psParamIsHeaders(text, i, s.at)) return false;
+  }
+  for (let k = psOccurrenceFrom(list, i); k < list.length; k += 1) {
+    const o = list[k];
+    if (o.at >= to) break;
+    if (o.isWrite || o.inSingle) continue;
+    if (o.isEnv && o.literal && envLooksSecretName(o.scope)) continue;  // deja une source
+    if (!tainted.get(o.key)) continue;
+    if (!psTaintCarries(text, o)) continue;
+    seen = true;
+    if (!psParamIsHeaders(text, i, o.at)) return false;
+  }
+  return seen;
+}
+
 // Le texte affiche-t-il une variable qui a recu une lecture ?
 function psTaintedDisplay(text, items, sources) {
   const occ = psVarOccurrences(text);
@@ -4556,14 +4748,14 @@ function psTaintedDisplay(text, items, sources) {
   const everCleanTop = new Set();
   const everKind = new Map();
   const pending = [];       // emplois rencontres avant toute ecriture de la clee
-  const state = { judged: 0 };
+  const state = { judged: 0, out: 0 };
   let wi = 0;
   for (const o of list) {
     while (wi < writes.length && writes[wi].at < o.at) {
       const w = writes[wi];
       wi += 1;
       const src = psRegionSource(text, w, list, tainted, sources);
-      if (src) {
+      if (src && !psOutputIsHeadersOnly(text, w, list, tainted, sources, state)) {
         tainted.set(w.key, src);
         everTainted.add(w.key);
         everKind.set(w.key, src);

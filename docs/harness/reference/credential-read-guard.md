@@ -3707,3 +3707,34 @@ neufs contre la tête de branche sont tous des textes élidés (la forme dépli�
 
 **Suite.** 4 543 assertions, ALL GREEN (4 139 avant ce volet, + 404 assertions #5912 et #5331
 fusionné).
+
+### Les quatre refus à tort du 31/12 (ai-01, #5912)
+
+Après la fusion de rx#6013, quatre formes étaient **encore refusées alors que rien n'est affiché**.
+Chacune a désormais **un test** dans le fichier de test de la garde (`P5912F_PS` : 13 cas) et un
+**témoin d'affichage** qui reste refusé (`D5912F_PS` : 17 cas).
+
+| Forme | Ce qui la faisait refuser | Règle |
+|---|---|---|
+| `$r = Invoke-WebRequest … -Headers @{ … $tok }`, résultat gardé | le suivi de valeur transportait le jeton dans `$r` | la **sortie** d'une requête ne porte pas les en-têtes qu'on lui donne |
+| `[Environment]::GetEnvironmentVariable('X_TOKEN','User') -ne $null` | le mot qui décide était le **premier argument** de l'appel | le mot qui décide est celui d'**après** la parenthèse fermante |
+| `$env:X_TOKEN.Length` | le membre fait partie du mot qui porte la lecture | une **longueur** est un nombre, pas la valeur |
+| `Get-ChildItem Env: \| ForEach-Object { $_.Name }` | la projection « noms seuls » ne connaissait pas le bloc de script | `\| ForEach-Object { $_.Name }` (et l'alias `%`) projette les **noms** |
+
+La règle de la requête est **étroite**, et fail-closed : l'appel doit être l'appel **nu** d'une cmdlet
+de requête (`Invoke-WebRequest`, `Invoke-RestMethod`, `iwr`, `irm`), sans mot à risque dans l'appel
+(un puits, un transporteur, un interpréteur ou un shell, `-PassThru`, un autre `Invoke-*`), la commande
+ne doit pas être redéfinie dans le texte (une fonction, un alias), et **chaque** valeur suivie doit
+être un argument de `-Headers`. Le jeton dans l'URL (`-Uri "…?t=$tok"`), dans le corps (`-Body`), dans
+une expression imbriquée (`"$(Write-Output $tok)"`), ou après un transporteur (`| Select-Object`) reste
+suivi : la réponse rend l'URL demandée.
+
+**Mesures (31/12, cette branche).** Différentiel sur le corpus réel (17 830 textes, deux groupes :
+7 622 fidèles / 10 208 élidés) : **0 refus nouveau**, **1 refus levé** (une commande `Bash` qui embarque
+un PowerShell — forme 2). Sondes canoniques (14 batteries, 793 formes) : trois verdicts changent par
+rapport à la garde d'avant le correctif, tous de la forme 3 (`.Length` : refus → passe) ; les 10 écarts
+à l'attendu de deux batteries (`forms-dyn` : 1, `forms-subst` : 9) sont **les mêmes avant et après**.
+`rx5912-extended.js` (processus réels) : **101/101**. Batterie des formes (82 cas, attendus
+explicites) : **0 écart** sur cette branche ; 26 sur la garde de `main` `2d57753d` (les faux refus).
+
+**Suite.** 4 573 assertions, ALL GREEN (4 543 sur `main` `2d57753d`, + 30).
