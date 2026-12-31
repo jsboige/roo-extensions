@@ -10,6 +10,17 @@
        RSM CLI first: dual-write journal PG + file, append lock, format at the
        store; direct file write as fallback)
     3. Trigger auto-repair via repair-wake-listener.ps1 if listener is DEAD
+       L'alerte dit ce qui a été mesuré et non la cause (#5995) : « aucun
+       heartbeat reçu depuis plus de 2 h — le listener du siège est arrêté OU
+       son client Google Drive n'envoie plus ses fichiers ». Un siège muet
+       est annoncé une fois (un message par changement d'état), puis rappelé
+       une fois par 24 h.
+       L'état de cette règle vit dans un fichier PAR DÉTECTEUR
+       (listener-heartbeats/.fleet-alert-state-<détecteur>.json), écrit après
+       un post RÉUSSI (CLI ou fichier) : sur certains sièges le fichier
+       machine-<détecteur>.md ne reçoit plus les alertes (mesure ai-01
+       30/12, web1) — la règle ne peut donc pas lire sa mémoire que là. Le
+       scan du fichier dashboard reste le repli quand l'état est absent.
     4. Warn (at most once per day, never waking an agent) about machines that
        stay UNVERIFIED across consecutive passes (#4503, decision 13/11)
 
@@ -36,9 +47,10 @@
     #4503 combat).
 
     Code de sortie :
-    - 0 : flotte saine (aucun listener mort, et la passe a vérifié au moins
+    - 0 : flotte saine (aucun siège muet, et la passe a vérifié au moins
       un siège) ;
-    - 1 : au moins un listener confirmé mort (> 2 h sans publication) ;
+    - 1 : au moins un siège sans heartbeat reçu depuis plus de 2 h
+      (listener arrêté, ou envoi Drive en panne) ;
     - 2 : la passe n'a RIEN vérifié (aucun heartbeat lisible dans aucun
       miroir) — le « vert qui ne vérifie rien », invisible pour tout
       planificateur. RC=2 est déjà un échec réel pour
@@ -325,6 +337,12 @@ foreach ($machineEntry in $machineList) {
         sourceRoot   = $bestRoot
         sourceKind   = $bestSource
         foundInRoots = ($foundIn -join ' | ')
+        # #5995 : l'heure du DERNIER heartbeat recu pour ce siege, et la
+        # source de cette heure (contenu ISO = la preuve du listener ; mtime =
+        # repli quand le contenu est vide ou illisible). L'alerte la nomme :
+        # c'est elle qui dit ce qui a ete vu, au lieu d'accuser le listener.
+        lastBeatUtc  = if ($null -ne $bestBeat) { $bestBeat.ToString("yyyy-MM-ddTHH:mm:ssZ") } else { "" }
+        lastBeatSource = $bestSource
     }
 }
 
@@ -555,8 +573,21 @@ function Add-MachineDashboardMessage($machineId, $content) {
 # ---------- Dashboard alert ----------
 if ($totalDead -gt 0 -and -not $NoAlert) {
     $deadMachines = @($results | Where-Object { $_.isDead } | ForEach-Object { $_.machineId })
-    $deadList = ($deadMachines | Select-Object -First 10) -join ', '
-    $warnContent = "[FLEET-ALERT] [WARN] Fleet listener check: $totalDead of $($results.Count) machines have STALE/DEAD wake-listeners (threshold >2h). Machines affected: $deadList."
+    $deadNamed = @($results | Where-Object { $_.isDead } | Select-Object -First 10)
+    $deadList = ($deadNamed | ForEach-Object { $_.machineId }) -join ', '
+    # #5995 (mesure ai-01 30/12 : « le client Drive de po-2024 n'envoie plus ») :
+    # un heartbeat muet a DEUX causes que le siege du lecteur ne distingue pas.
+    # Le listener du siege est arrete ; OU son client Google Drive n'envoie
+    # plus ses fichiers — le listener ecrit alors bien son heartbeat, mais
+    # localement, et il n'arrive jamais aux autres sieges. Le texte disait
+    # « STALE/DEAD wake-listeners » : il affirmait la premiere cause. Il nomme
+    # maintenant les deux et dit, pour chaque siege, quand son heartbeat a ete
+    # recu pour la derniere fois — la seule chose que la passe a mesurée.
+    $deadBeats = @($deadNamed | ForEach-Object {
+        $at = if ($_.lastBeatUtc) { "$($_.lastBeatUtc) ($($_.lastBeatSource))" } else { "unknown" }
+        "$($_.machineId) at $at"
+    }) -join '; '
+    $warnContent = "[FLEET-ALERT] [WARN] Fleet listener check: $totalDead of $($results.Count) machines with no heartbeat received for more than 2h. Either the listener of that seat is stopped, OR its Google Drive client no longer uploads its files (from here the two look the same). Machines affected: $deadList. Last heartbeat received: $deadBeats."
     Write-Output ""
     Write-Output $warnContent
 
@@ -579,33 +610,99 @@ if ($totalDead -gt 0 -and -not $NoAlert) {
             $sharedDashDir = Join-Path $sharedPath "dashboards"
             $machineDashFile = Join-Path $sharedDashDir "machine-$localMachineId.md"
 
-            # Anti-spam: cooldown — skip if we already alerted for overlapping dead machines within 6h.
-            # Prevents flooding on long outages (cron 2h × outage duration). Étape 3 : les alertes
-            # vivant sur le dashboard machine du détecteur, le cooldown scanne CE fichier (le
-            # workspace partagé ne les reçoit plus — le scanner serait structurellement vide).
-            $cooldownHours = 6
-            $cooldownCutoff = $nowUtc.AddHours(-$cooldownHours)
+            # Répétition (#5995, point 3 de la décision ai-01 30/12) : UN
+            # message sur changement d'état, puis UN rappel par 24 h.
+            # L'état que le lecteur connaît = les sièges nommés par les
+            # messages déjà postés. Un siège muet qui n'a pas été nommé depuis
+            # moins de 24 h — il vient de tomber, ou le rappel du jour est échu
+            # — redemande un message ; les autres ne redemandent rien. Un siège
+            # revenu puis reparti sous 24 h ne redéclenche pas : le lecteur
+            # n'a jamais été prévenu de son retour, son dernier message dit
+            # encore vrai. Avant : une fenêtre de 6 h sur le moindre recouvrement,
+            # qui laissait un siège nouveau dans l'ombre jusqu'à 6 h et
+            # redisait la même panne trois fois par jour.
+            # Étape 3 : les alertes vivent sur le dashboard machine du
+            # détecteur — mais ce fichier ne les reçoit pas partout (mesure
+            # ai-01 30/12, web1) : la mémoire de la règle est le fichier
+            # d'état du détecteur, ce fichier n'en est que le repli.
+            $reminderHours = 24
+            $reminderCutoff = $nowUtc.AddHours(-$reminderHours)
             $shouldAlert = $true
+
+            # Mémoire de la règle : l'heure à laquelle chaque siège a été
+            # nommé pour la dernière fois. Elle vit dans un fichier PAR
+            # DÉTECTEUR (listener-heartbeats/.fleet-alert-state-<détecteur>.json),
+            # comme l'avertissement UNVERIFIED (.unverified-warn-state-...) :
+            # un fichier par détecteur, pas de course entre sièges sur une
+            # écriture partagée.
+            # Pourquoi (mesure ai-01 30/12 21:16Z) : sur web1, le fichier
+            # machine-<détecteur>.md ne reçoit PLUS les alertes (dernier
+            # message du 28/12) alors que le détecteur en poste 10 fois le
+            # 30/12 — la règle des 24 h lisait CE fichier, elle ne pouvait donc
+            # pas savoir qu'elle avait déjà parlé. L'état porte la mémoire ;
+            # le scan du dashboard reste le REPLI (état absent : première passe
+            # après le déploiement, ou état perdu).
+            $alertStateDir = Join-Path $sharedPath "listener-heartbeats"
+            $alertStateFile = Join-Path $alertStateDir ".fleet-alert-state-$localMachineId.json"
+            $lastNamedUtc = @{}
+            if (Test-Path $alertStateFile) {
+                try {
+                    $parsedAlertState = Get-Content $alertStateFile -Raw -Encoding UTF8 | ConvertFrom-Json
+                    if ($parsedAlertState.named) {
+                        foreach ($np in $parsedAlertState.named.PSObject.Properties) {
+                            try {
+                                # pwsh 7 (le moteur de la tâche planifiée) : ConvertFrom-Json rend déjà
+                                # un DateTime. Le repasser en texte puis le relire dans la langue du
+                                # poste (fr-FR) échoue après le 12 du mois, et inverse jour et mois avant.
+                                $namedValue = $np.Value
+                                if ($namedValue -is [DateTime]) {
+                                    $lastNamedUtc[$np.Name] = $namedValue.ToUniversalTime()
+                                } else {
+                                    $lastNamedUtc[$np.Name] = [DateTimeOffset]::Parse([string]$namedValue, [cultureinfo]::InvariantCulture).UtcDateTime
+                                }
+                            } catch { }
+                        }
+                    }
+                } catch {
+                    Write-Output "[FLEET-ALERT] State unreadable ($($_.Exception.Message)) - the dashboard file is read instead, and the state is rewritten after the next post."
+                }
+            }
 
             if (Test-Path $machineDashFile) {
                 $existingRaw = Get-Content $machineDashFile -Raw -Encoding UTF8
                 # Match prior FLEET-ALERT messages — require [FLEET-ALERT] as first content line
                 # (after [msg:] marker + blank line) to avoid false-positives on reports that quote alerts
                 $alertRe = '(?m)^### \[([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z)\][^\r\n]*\r?\n(?:\[msg:[^\r\n]*\r?\n)?\r?\n\[FLEET-ALERT\][^\r\n]*Machines affected:\s*([^\r\n.]+)'
+                # Pour chaque siège, l'heure du message le plus récent qui le
+                # nomme — la plus récente des DEUX sources (état du détecteur,
+                # fichier dashboard) : le fichier peut porter une annonce plus
+                # récente que l'état (état effacé, écriture d'état échouée).
                 foreach ($am in [regex]::Matches($existingRaw, $alertRe)) {
                     try {
                         $postTime = [DateTimeOffset]::Parse($am.Groups[1].Value).UtcDateTime
-                        if ($postTime -ge $cooldownCutoff) {
-                            $listed = @($am.Groups[2].Value -split ',' | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ })
-                            $overlap = @($listed | Where-Object { $deadMachines -contains $_ })
-                            if ($overlap.Count -gt 0) {
-                                $shouldAlert = $false
-                                Write-Output "[FLEET-ALERT] Cooldown: already posted about {$($listed -join ', ')} at $($am.Groups[1].Value) (within ${cooldownHours}h). Skipping."
-                                break
-                            }
+                        $listed = @($am.Groups[2].Value -split ',' | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ })
+                        foreach ($lm in $listed) {
+                            if (-not $lastNamedUtc.ContainsKey($lm) -or $postTime -gt $lastNamedUtc[$lm]) { $lastNamedUtc[$lm] = $postTime }
                         }
                     } catch { }
                 }
+            }
+
+            # La liste comparée est celle que le MESSAGE nomme (les 10 premiers
+            # sièges muets) : comparer la liste COMPLÈTE alors que le message
+            # n'en nomme que 10 condamnait la règle à poster sans arrêt dès que
+            # plus de 10 sièges sont muets (revue ai-01 30/12, point optionnel).
+            $namedIds = @($deadNamed | ForEach-Object { $_.machineId })
+            $unnamed = @($namedIds | Where-Object {
+                $k = $_.ToLowerInvariant()
+                (-not $lastNamedUtc.ContainsKey($k)) -or ($lastNamedUtc[$k] -lt $reminderCutoff)
+            })
+            if ($unnamed.Count -eq 0) {
+                $shouldAlert = $false
+                $namedAt = @($namedIds | ForEach-Object { "$_ at $($lastNamedUtc[$_.ToLowerInvariant()].ToString('yyyy-MM-ddTHH:mmZ'))" }) -join ', '
+                Write-Output "[FLEET-ALERT] Cooldown: already posted about {$namedAt} (within ${reminderHours}h). Skipping."
+            } else {
+                Write-Output "[FLEET-ALERT] Posting: not named in the last ${reminderHours}h -> {$($unnamed -join ', ')} (newly silent seat, or daily reminder)."
             }
 
             if ($shouldAlert) {
@@ -620,6 +717,25 @@ if ($totalDead -gt 0 -and -not $NoAlert) {
                     Write-Output "[FLEET-ALERT] Posted [WARN] to $($post.file) (file fallback)"
                 } else {
                     Write-Output "[FLEET-ALERT] Failed to write dashboard (best-effort, probe continues): $($post.error)"
+                }
+                # L'état n'est écrit qu'APRÈS un post RÉUSSI : un poste échoué
+                # n'a rien annoncé, le siège doit rester annoncable.
+                if ($post.posted) {
+                    $postedAt = (Get-Date).ToUniversalTime()
+                    foreach ($nm in $namedIds) { $lastNamedUtc[$nm.ToLowerInvariant()] = $postedAt }
+                    try {
+                        if (-not (Test-Path $alertStateDir)) {
+                            New-Item -ItemType Directory -Path $alertStateDir -Force | Out-Null
+                        }
+                        $stateOut = @{}
+                        foreach ($sk in $lastNamedUtc.Keys) {
+                            $stateOut[$sk] = ([DateTime]$lastNamedUtc[$sk]).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+                        }
+                        $alertStateJson = @{ named = $stateOut } | ConvertTo-Json -Depth 4
+                        [System.IO.File]::WriteAllText($alertStateFile, $alertStateJson, [System.Text.UTF8Encoding]::new($false))
+                    } catch {
+                        Write-Output "[FLEET-ALERT] Failed to persist state (best-effort): $($_.Exception.Message)"
+                    }
                 }
             }
         } catch {
