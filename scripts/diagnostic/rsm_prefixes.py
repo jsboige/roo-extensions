@@ -50,6 +50,7 @@ NEW_PREFIX_OF = {tool: prefix for prefix, tools in NEW_PREFIXES.items() for tool
 NAME_RE = re.compile(r"mcp__(?P<server>roo-state-manager|vibesync|vibe-conversations)__(?P<tool>[A-Za-z0-9_]+)")
 WILDCARD_RE = re.compile(r"mcp__(?P<server>roo-state-manager|vibesync|vibe-conversations)__\*")
 
+
 def wildcard_prefixes(text):
     """The prefixes granted as a wildcard (a server name followed by ``__*``) found in ``text``."""
     return {SERVER_PREFIX[match.group("server")] for match in WILDCARD_RE.finditer(text)}
