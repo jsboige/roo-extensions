@@ -50,6 +50,11 @@ Comment une occurrence est reconnue (depuis la revue du 28/12, PR #5909) :
 * **fichier a octet NUL** : compte et marque, exclu de la delegation (le delegue le
   refuserait) - « compte, non reecrit », et la verification le voit encore ;
 * **UTF-16 avec BOM** : les octets bas sont balayes, les octets hauts verifies nuls ;
+* **instantanes de `file-history`** (`<empreinte>@vN`, sans extension) : la copie qu'un
+  outil maitre garde d'un fichier avant de le reecrire. Lus quel que soit leur suffixe ;
+  sans `--claude-root`, le dossier entier est lu avec les transcriptions - il est hors
+  de `~/.claude/projects`, et six copies d'un fichier d'environnement y ont ete sautees
+  en silence (#5917) ;
 * **tout ce qui n'a pas ete mesure est nomme** (fichier illisible, racine absente,
   store non lu, contenu d'archive) et la sortie n'est jamais 0 dans ce cas : « aucune
   occurrence » n'est dit que de ce qui a ete lu.
@@ -95,7 +100,7 @@ Usage :
 
 Detail : docs/harness/reference/secret-trace-workflow.md
 Retrait d'un secret publie sur un dashboard : docs/harness/reference/secret-withdrawal-procedure.md
-Tests : scripts/testing/python/test_secret_trace_workflow.py (joues en CI)
+Tests : scripts/testing/python/test_secret_trace_workflow*.py (joues en CI)
 """
 import argparse
 import hashlib
@@ -121,6 +126,10 @@ MIN_BLOCK_BYTES = 1024
 OVERLAP_BYTES = 65536
 MASK = "[REDACTED]"
 NUL_CHUNK_BYTES = 1024 * 1024
+TRACE_SUFFIXES = {".jsonl", ".md", ".json", ".txt", ".log"}
+# Instantane `file-history` (`<empreinte>@vN`) : la copie qu'un outil maitre garde d'un
+# fichier avant de le reecrire. Sans extension, il passait le filtre par suffixe (#5917).
+SNAPSHOT_NAME_RX = re.compile(r"@v\d+$")
 
 # Formes de candidats : un jeton hexadecimal, une cle alphanumerique, un JWT,
 # une valeur qui suit un nom de variable ou un en-tete.
@@ -301,7 +310,8 @@ def scan_file(path, target, shapes, block_bytes, values=None):
 def iter_files(root, suffixes):
     """Les fichiers a lire sous une racine. Une racine qui EST un fichier est ce
     fichier-la : `rglob` ne rend rien sur un fichier, et la passe repondait « aucune
-    occurrence » sans avoir rien lu (30/12/2026)."""
+    occurrence » sans avoir rien lu (30/12/2026). Un instantane `file-history` est lu
+    quel que soit `suffixes` : il n'a pas d'extension (#5917)."""
     root = Path(root)
     if not root.exists():
         return
@@ -309,7 +319,8 @@ def iter_files(root, suffixes):
         yield root
         return
     for path in sorted(root.rglob("*")):
-        if path.is_file() and (not suffixes or path.suffix.lower() in suffixes):
+        if path.is_file() and (not suffixes or path.suffix.lower() in suffixes
+                               or SNAPSHOT_NAME_RX.search(path.name)):
             yield path
 
 
@@ -357,8 +368,13 @@ def holds_nul(path):
 def surface_traces(args, target):
     root = Path(args.claude_root).expanduser()
     result = _new_result("traces", True, root)
-    _scan_tree(result, root, {".jsonl", ".md", ".json", ".txt", ".log"},
-               target, args.shapes, args.block_bytes)
+    _scan_tree(result, root, TRACE_SUFFIXES, target, args.shapes, args.block_bytes)
+    # Racine des transcriptions prise par defaut : les instantanes de file-history, son
+    # voisin, sont lus avec elle. Racine donnee (`--claude-root`) : elle seule.
+    snapshots = getattr(args, "file_history_root", None)
+    if snapshots and Path(snapshots).is_dir():
+        result["snapshots_root"] = str(snapshots)
+        _scan_tree(result, snapshots, TRACE_SUFFIXES, target, args.shapes, args.block_bytes)
     # Seule la surface traces est reecrite par le delegue : un fichier porteur a octet
     # NUL y est compte (il l'a deja ete) et marque - il ne sera pas reecrit. Un hit
     # sans la cle est sain ; `None` = verifie impossible, nomme dans unmeasured.
@@ -546,6 +562,8 @@ def print_inventory(results, target):
         flag = "possession" if res["owned"] else "SIGNALE"
         print("-- %-9s [%s] %s (lus : %d fichier(s))" % (res["surface"], flag, res["root"],
                                                          res["scanned"]))
+        if res.get("snapshots_root"):
+            print("   dont les instantanes de file-history : %s" % res["snapshots_root"])
         for hit in res["hits"]:
             note = "  [octet NUL : le delegue ne reecrira pas]" if hit.get("nul_byte") else ""
             print("   %-4d occurrence(s)  %s%s" % (hit["count"], hit["path"], note))
@@ -642,9 +660,10 @@ def main(argv=None):
     parser.add_argument("--md5-prefix", help="prefixe du md5 (8 caracteres minimum)")
     parser.add_argument("--shape", action="append", choices=sorted(SHAPES))
     parser.add_argument("--surface", action="append", choices=sorted(BUILDERS))
-    parser.add_argument("--claude-root", default=str(Path.home() / ".claude" / "projects"),
+    parser.add_argument("--claude-root", default=None,
                         help="dossier des transcriptions, ou UNE transcription (defaut : "
-                             "~/.claude/projects)")
+                             "~/.claude/projects, plus les instantanes de file-history, son "
+                             "voisin ; racine donnee : elle seule)")
     parser.add_argument("--shared-path", help="racine partagee RooSync (defaut : ROOSYNC_SHARED_PATH)")
     parser.add_argument("--archives-dir")
     parser.add_argument("--dm-dir")
@@ -662,6 +681,12 @@ def main(argv=None):
     parser.add_argument("--apply", action="store_true", help="caviarder les traces locales")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    if args.claude_root is None:
+        root = Path.home() / ".claude" / "projects"
+        args.claude_root = str(root)
+        args.file_history_root = str(root.parent / "file-history")
+    else:
+        args.file_history_root = None
 
     if args.block_size_mb <= 0:
         sys.stderr.write("--block-size-mb doit etre positif\n")
@@ -827,10 +852,12 @@ def main(argv=None):
             "tool": "secret-trace-workflow",
             "version": VERSION,
             "target": target_label(target),
-            "surfaces": [{"surface": res["surface"], "owned": res["owned"], "root": res["root"],
-                          "scanned": res["scanned"],
-                          "occurrences": sum(hit["count"] for hit in res["hits"]),
-                          "hits": res["hits"], "unmeasured": res["unmeasured"]}
+            "surfaces": [dict({"surface": res["surface"], "owned": res["owned"],
+                               "root": res["root"], "scanned": res["scanned"],
+                               "occurrences": sum(hit["count"] for hit in res["hits"]),
+                               "hits": res["hits"], "unmeasured": res["unmeasured"]},
+                              **({"snapshots_root": res["snapshots_root"]}
+                                 if res.get("snapshots_root") else {}))
                          for res in results],
             "summary": {"files_read": sum(res["scanned"] for res in results),
                         "occurrences": total_hits(results),
