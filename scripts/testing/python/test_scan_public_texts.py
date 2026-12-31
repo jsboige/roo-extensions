@@ -87,6 +87,44 @@ class LookTests(unittest.TestCase):
                 self.assertLess(time.perf_counter() - start, 5)
 
 
+class FingerprintTests(unittest.TestCase):
+    """A key of another lane has no shape here and its value is not held: its fingerprint finds it."""
+
+    def test_a_key_without_a_shape_is_found_in_every_writing(self):
+        slashed = OPAQUE[:9] + "/" + OPAQUE[9:] + "=="
+        dashed = "-" + OPAQUE + "_"
+        cases = [(OPAQUE, text) for text in (
+            f"key {OPAQUE} here", f"MINI_API_KEY={OPAQUE}", f'"key": "{OPAQUE}"', f"**{OPAQUE}**", f"`{OPAQUE}`.",
+            f"see {OPAQUE}.", f"https://h/v1?a=b&key={OPAQUE}&c=d", f"mini:{OPAQUE}@host", f"(la clé:{OPAQUE})")]
+        cases += [(slashed, f"KEY={slashed}"), (slashed, f"key {slashed}"), (dashed, f"key {dashed} here")]
+        for value, text in cases:
+            with self.subTest(text=text.replace(value, "<key>")):
+                marks = {scan.fingerprint(value): "MINI"}
+                self.assertEqual(scan.look(text, {}, marks), [("KNOWN", "MINI", scan.fingerprint(value))])
+                self.assertEqual(scan.look(text, {}, {"00000000": "OTHER"}), [])
+
+    def test_a_value_held_and_listed_is_reported_once(self):
+        marks = {scan.fingerprint(OPAQUE): "LISTED", scan.fingerprint("sk-" + OPAQUE): "PREFIXED"}
+        self.assertEqual([hit[:2] for hit in scan.look(f"k={OPAQUE}", {OPAQUE: "HELD"}, marks)], [("KNOWN", "HELD")])
+        self.assertEqual([hit[:2] for hit in scan.look(f"k=sk-{OPAQUE}", {}, marks)],
+                         [("KNOWN", "PREFIXED")])
+
+    def test_reads_the_list_and_counts_what_it_cannot_read(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "list.txt"
+            path.write_text("# lane\n\nA_KEY " + "AB" * 4 + "\nB_KEY " + "cd" * 32 + "\nC_KEY=" + OPAQUE + "\nD_KEY abc\n",
+                            encoding="utf-8")
+            self.assertEqual(scan.known_fingerprints(path), ({"ab" * 4: "A_KEY", "cd" * 4: "B_KEY"}, 2))
+
+    def test_stays_fast_on_a_long_text(self):
+        for unit in ("a", "a=", "key ", "https://a/b?c=", OPAQUE + " "):
+            text = (unit * 70000)[:70000]
+            start = time.perf_counter()
+            scan.look(text, {}, {"00000000": "OTHER"})
+            with self.subTest(unit=unit):
+                self.assertLess(time.perf_counter() - start, 5)
+
+
 class KnownValueTests(unittest.TestCase):
     def test_reads_key_files_and_drops_what_is_no_key(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -149,6 +187,45 @@ class PageTests(unittest.TestCase):
 
 
 class ExitCodeTests(unittest.TestCase):
+    def setUp(self):  # never the list of the machine that runs the tests
+        guard = patch.object(scan, "FINGERPRINT_FILE", Path("no-such-list"))
+        guard.start()
+        self.addCleanup(guard.stop)
+
+    def listed(self, content, *options):
+        """(exit code, output, texts read) of a run whose fingerprint list holds `content`."""
+        row = {"body": f"mini {OPAQUE}", "html_url": "https://place"}
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "list.txt"
+            if content is not None:
+                path.write_text(content, encoding="utf-8")
+            with patch.object(scan, "gh_page", side_effect=lambda _: [row]) as page, \
+                    patch.object(scan, "known_values", return_value={OPAQUE[::-1]: "A_KEY"}), \
+                    contextlib.redirect_stdout(out):
+                named = scan.main(["--secrets-file", "x", "--fingerprints-file", str(path), *options])
+                with patch.object(scan, "FINGERPRINT_FILE", path):
+                    default = scan.main(["--secrets-file", "x", *options])
+        return named, default, out.getvalue(), page.call_count
+
+    def test_the_list_is_read_when_named_and_by_default(self):
+        mark = scan.fingerprint(OPAQUE)
+        named, default, text, _ = self.listed(f"MINI {mark}\n")
+        self.assertEqual((named, default), (2, 2))
+        self.assertIn(f"[KNOWN] MINI {mark} https://place", text)
+        self.assertNotIn(OPAQUE, text)
+
+    def test_a_list_that_is_not_read_whole_is_not_clean(self):
+        self.assertEqual(self.listed("MINI 00000000\n")[:2], (0, 0))
+        self.assertEqual(self.listed("MINI 00000000\nbroken\n")[:2], (1, 1))
+        self.assertEqual(self.listed(None)[:2], (1, 0))  # named and missing; by default, no list is no fault
+
+    def test_prints_this_seats_fingerprints_and_reads_nothing(self):
+        named, _, text, asked = self.listed("", "--print-fingerprints")
+        self.assertEqual((named, asked), (0, 0))
+        self.assertIn(f"A_KEY {scan.fingerprint(OPAQUE[::-1])}", text)
+        self.assertNotIn(OPAQUE[::-1], text)
+
     def code(self, finds, lost, known):
         out = io.StringIO()
         with patch.object(scan, "scan", return_value=(finds, 3, lost)), \
