@@ -90,8 +90,8 @@ def known_values(paths):
 def look(text, known):
     """[(kind, name, fingerprint)] for one text, each value once."""
     text = text or ""
-    found = {fingerprint(v): ("KNOWN", name) for v, name in known.items() if v in text}
     held = [v for v in known if v in text]
+    found = {fingerprint(v): ("KNOWN", known[v]) for v in held}
     for name, pattern, needs_word in SHAPES:
         for match in pattern.finditer(text):
             value = match.group(match.lastindex or 0)
@@ -106,19 +106,19 @@ def look(text, known):
     return [(kind, name, fp) for fp, (kind, name) in found.items()]
 
 
-def gh_page(path, attempts=3, wait=20):
+def gh_page(path, attempts=3, wait=20, limit=120):
     """One page of the GitHub API, or None."""
     gh = shutil.which("gh")
     if not gh:
         return None
     for attempt in range(attempts):
-        run = subprocess.run([gh, "api", path], capture_output=True, text=True, encoding="utf-8",
-                             errors="replace")
-        if run.returncode == 0:
-            try:
+        try:
+            run = subprocess.run([gh, "api", path], capture_output=True, text=True, encoding="utf-8",
+                                 errors="replace", timeout=limit)
+            if run.returncode == 0:
                 return json.loads(run.stdout)
-            except ValueError:
-                pass
+        except (subprocess.TimeoutExpired, ValueError):
+            pass
         if attempt + 1 < attempts:
             time.sleep(wait)
     return None
@@ -156,6 +156,8 @@ def main(argv=None):
     parser.add_argument("--full", action="store_true", help="every text, whatever its date")
     parser.add_argument("--secrets-file", action="append", help="NAME=VALUE file, repeatable")
     args = parser.parse_args(argv)
+    if args.days <= 0:
+        parser.error("--days must be above 0")  # a window in the future reads nothing and looks clean
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
@@ -164,8 +166,8 @@ def main(argv=None):
     if files:
         try:
             known = known_values(files)
-        except Exception as exc:  # the loader's message names a file, never a value
-            print(f"[INSTRUMENT] key file unreadable: {type(exc).__name__}: {exc}")
+        except Exception as exc:  # the type only: a loader's message may quote what it read
+            print(f"[INSTRUMENT] key file unreadable: {type(exc).__name__}")
     since = None
     if not args.full:
         since = (datetime.now(timezone.utc) - timedelta(days=args.days)).strftime("%Y-%m-%dT%H:%M:%SZ")

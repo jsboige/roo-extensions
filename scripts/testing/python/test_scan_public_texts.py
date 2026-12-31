@@ -2,6 +2,7 @@
 import contextlib
 import importlib.util
 import io
+import subprocess
 import tempfile
 import time
 import unittest
@@ -133,6 +134,20 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(lost, 1)
 
 
+class PageTests(unittest.TestCase):
+    def test_a_silent_or_broken_answer_is_retried_then_lost(self):
+        good = subprocess.CompletedProcess([], 0, stdout="[]")
+        broken = subprocess.CompletedProcess([], 0, stdout="<html>")
+        refused = subprocess.CompletedProcess([], 1, stdout="[]")
+        silent = subprocess.TimeoutExpired("gh", 1)
+        with patch.object(scan.shutil, "which", return_value="gh"):
+            for answers, expected in (([silent, good], []), ([broken, good], []), ([refused, good], []),
+                                      ([silent, broken, refused], None)):
+                with patch.object(scan.subprocess, "run", side_effect=answers) as run:
+                    self.assertEqual(scan.gh_page("p", wait=0), expected)
+                    self.assertGreater(run.call_args.kwargs["timeout"], 0)
+
+
 class ExitCodeTests(unittest.TestCase):
     def code(self, finds, lost, known):
         out = io.StringIO()
@@ -147,6 +162,20 @@ class ExitCodeTests(unittest.TestCase):
                                               (1, [], 1, known), (1, [], 0, {})):
             with self.subTest(finds=len(finds), lost=lost, known=len(values)):
                 self.assertEqual(self.code(finds, lost, values)[0], expected)
+
+    def test_a_window_that_reads_nothing_is_refused(self):
+        for days in ("0", "-1"):
+            with self.subTest(days=days), contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit):
+                scan.main(["--days", days])
+
+    def test_an_unreadable_key_file_is_not_clean_and_quotes_nothing(self):
+        out = io.StringIO()
+        with patch.object(scan, "scan", return_value=([], 3, 0)), \
+                patch.object(scan, "known_values", side_effect=ValueError(OPAQUE)), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(scan.main(["--secrets-file", "x"]), 1)
+        self.assertNotIn(OPAQUE, out.getvalue())
 
     def test_never_prints_a_value(self):
         row = {"body": f"key {OPAQUE} and sk-{OPAQUE[::-1]}", "html_url": "https://place"}

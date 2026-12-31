@@ -30,5 +30,7 @@ Each seat knows only its own keys, so a seat with other key files finds other le
 
 ## What it does not read
 
-The body of a pull request review (GitHub has no repository-wide list), earlier versions of an edited
-text, and any other repository unless named with `--repo OWNER/NAME`.
+A shape made of plain words (a password without a digit in a connection string) is taken for a sample;
+only a key file finds it. Also not read: the body of a pull request review (GitHub has no
+repository-wide list), earlier versions of an edited text, and any other repository unless named with
+`--repo OWNER/NAME`.
