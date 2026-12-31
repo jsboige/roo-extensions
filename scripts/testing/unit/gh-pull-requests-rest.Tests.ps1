@@ -363,6 +363,19 @@ Describe 'Get-MergedPullRequestHeads (#4150)' {
         }
         finally { Remove-Item $shim.Dir -Recurse -Force -ErrorAction SilentlyContinue }
     }
+
+    It 'Heads porte le commit de CHAQUE PR mergée du même nom, Map garde la plus récente (#5400)' {
+        $shim = New-GhShim -Dir (Join-Path $script:TmpRoot ("ghshim-" + [guid]::NewGuid().ToString('N').Substring(0, 8))) `
+            -Json '[{"number":50,"state":"closed","merged_at":"2026-09-05T10:00:00Z","head_ref":"wt/a","head_sha":"sha50"},{"number":45,"state":"closed","merged_at":null,"head_ref":"wt/a","head_sha":"sha45"},{"number":42,"state":"closed","merged_at":"2026-08-05T10:00:00Z","head_ref":"wt/a","head_sha":"sha42"}]'
+        try {
+            $r = Invoke-WithShim -ShimDir $shim.Dir { Get-MergedPullRequestHeads -Repo jsboige/roo-extensions }
+
+            $r.Map['wt/a'] | Should -Be 50
+            @($r.Heads.Keys) | Should -Be @('wt/a')
+            (@($r.Heads['wt/a'] | ForEach-Object { "$($_.Number)=$($_.HeadSha)" }) -join ' ') | Should -Be '50=sha50 42=sha42'
+        }
+        finally { Remove-Item $shim.Dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
 }
 
 Describe 'Aucune jambe GraphQL ne subsiste dans le lot (#4150)' {

@@ -232,20 +232,29 @@ function Get-MergedPullRequestHeads {
         Remplace `gh pr list --state merged --limit 5000 --json headRefName,number`
         (triage-merged-branches) : REST `state=closed` puis filtre merged_at, comme le
         faisait la jambe GraphQL. `--limit 5000` disparaît : la pagination va au bout.
+
+        `Map` ne porte que le numéro de la PR la plus récente. `Heads` porte, pour chaque
+        nom, TOUTES les têtes mergées avec leur commit : un nom de branche se réutilise,
+        et une branche peut avancer après la fusion. Le nom seul ne prouve donc pas que
+        le contenu d'une branche est livré (#5400).
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Repo)
 
     $summary = Get-PullRequestSummary -Repo $Repo -State closed
-    if (-not $summary.Ok) { return [pscustomobject]@{ Ok = $false; Map = @{}; Error = $summary.Error } }
+    if (-not $summary.Ok) { return [pscustomobject]@{ Ok = $false; Map = @{}; Heads = @{}; Error = $summary.Error } }
 
     $map = @{}
+    $heads = @{}
     foreach ($pr in $summary.Items) {
-        if ($pr.State -eq 'MERGED' -and $pr.HeadRefName -and -not $map.ContainsKey($pr.HeadRefName)) {
+        if ($pr.State -ne 'MERGED' -or -not $pr.HeadRefName) { continue }
+        if (-not $map.ContainsKey($pr.HeadRefName)) {
             $map[$pr.HeadRefName] = $pr.Number
+            $heads[$pr.HeadRefName] = [System.Collections.Generic.List[object]]::new()
         }
+        $heads[$pr.HeadRefName].Add([pscustomobject]@{ Number = $pr.Number; HeadSha = $pr.HeadSha })
     }
-    return [pscustomobject]@{ Ok = $true; Map = $map; Error = $null }
+    return [pscustomobject]@{ Ok = $true; Map = $map; Heads = $heads; Error = $null }
 }
 
 function Get-PullRequestsBasedOn {
