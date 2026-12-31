@@ -12,7 +12,8 @@ sortie. Elle vient d'un trousseau (`--secrets-file`, fichier `NOM=VALEUR`) ou de
 l'environnement du processus (`--from-env`, le nom seul est tape). Chaque
 occurrence devient un masque fixe `[REDACTED:<nom>]` — y compris sous sa forme
 echappee JSON (`a\"b`, `\u00e9`) : une trace JSONL la porte la ou la valeur est
-`a"b` ou `é` (#5917).
+`a"b` ou `é` (#5917). Le secret qu'une valeur PORTE est cherche seul aussi : mot
+de passe d'un DSN, parametre d'URL, cle d'un en-tete HTTP (`x-proxy-key: <cle>`).
 
 Contrat :
     - dry-run par defaut : occurrences par fichier + empreinte, aucune ecriture ;
@@ -91,6 +92,13 @@ DEFAULT_SECRET_NAMES = frozenset({"UNIFIED_STORE_PG_URL", "NOTIFICATION_WEBHOOK_
 # Parametres d'URL dont le nom ne dit pas « secret » mais dont la valeur en est un.
 URL_SECRET_PARAMS = frozenset({"password", "passwd", "pwd", "secret", "token",
                                "access_token", "api_key", "apikey", "key", "sig", "signature"})
+# Une variable d'en-tetes HTTP (`ANTHROPIC_CUSTOM_HEADERS`) : une ligne `Nom: valeur`
+# par en-tete, separees par un vrai saut de ligne ou par le `\n` litteral d'un `.env`.
+HEADER_LINE = re.compile(r"^([A-Za-z][A-Za-z0-9_-]*):(?!//)\s*(\S.*)$")
+HEADER_BREAK = re.compile(r"\r\n|\n|\r|\\r\\n|\\n")
+AUTH_SCHEME = re.compile(r"^(?:Bearer|Basic|Token|ApiKey)\s+(\S+)$", re.I)
+# Hors d'un en-tete nomme, `Bearer` seul : « Basic » et « Token » sont des mots courants.
+BARE_BEARER = re.compile(r"^Bearer\s+(\S+)$", re.I)
 NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]*$")
 # Une valeur qui fait plus du quart d'un fichier : le sha256 complet du fichier
 # vaut presque celui de la valeur — qui le lit pourrait y confirmer un candidat.
@@ -293,12 +301,52 @@ def url_secret_parts(value):
     return derived
 
 
+def header_secret_parts(value):
+    """Valeurs secretes DERIVEES d'en-tetes HTTP : `x-proxy-key: <cle>` rend la cle,
+    `Authorization: Bearer <cle>` rend la cle sans son schema, `Bearer <cle>` seul
+    aussi. Une trace porte la cle seule bien plus souvent que la variable entiere :
+    ne chercher que la variable donnait un faux `[CLEAN]` (#5917). Un en-tete dont
+    le nom n'evoque pas un secret (`X-Claudish-Machine`) ne rend rien."""
+    derived = []
+    for line in HEADER_BREAK.split(value):
+        line = line.strip()
+        header = HEADER_LINE.match(line)
+        if header is None:
+            tag, body = "authorization", BARE_BEARER.match(line)
+            if body is None:
+                continue
+        elif SECRET_LIKE_NAME.search(header.group(1)):
+            tag, body = header.group(1).lower(), AUTH_SCHEME.match(header.group(2))
+        else:
+            continue
+        part = (tag, body.group(1) if body else header.group(2))
+        if part not in derived:
+            derived.append(part)
+    return derived
+
+
+def secret_parts(value):
+    """Ce qu'une valeur porte de secret en plus d'elle-meme : URL et en-tetes."""
+    return url_secret_parts(value) + header_secret_parts(value)
+
+
+def carries_a_secret(name, value):
+    """Une entree au nom muet (`DATABASE_URL`, `CUSTOM_HEADERS`) dont la VALEUR porte
+    un secret. Un mot de passe de developpement repete dans sa propre URL
+    (`postgres://postgres:postgres@...`), trop court, ou qui figure dans son masque
+    (`password`) n'en est pas un : le retenir d'office caviarderait un mot commun
+    ou arreterait le geste — `--names` reste la voie pour l'imposer."""
+    parts = [item for item in url_secret_parts(value) if value.count(item[1]) <= 1]
+    return any(len(part) >= MIN_SECRET_LEN and part not in mask_of(f"{name}[{tag}]")
+               for tag, part in parts + header_secret_parts(value))
+
+
 def offer_with_derived(secrets, notes, name, value, explicit):
-    """Retient la valeur nommee, puis les valeurs secretes qu'elle porte (URL).
-    Une derivee est retenue sans etre exigee : trop courte, c'est une note, jamais
-    une erreur de configuration."""
+    """Retient la valeur nommee, puis les valeurs secretes qu'elle porte (URL,
+    en-tetes HTTP). Une derivee est retenue sans etre exigee : trop courte, c'est
+    une note, jamais une erreur de configuration."""
     offer_secret(secrets, notes, name, value, explicit)
-    for tag, derived in url_secret_parts(value):
+    for tag, derived in secret_parts(value):
         offer_secret(secrets, notes, f"{name}[{tag}]", derived, explicit=False)
 
 
@@ -307,9 +355,9 @@ def load_secrets(args):
 
     Sans `--names`, un trousseau fichier ne retient que les entrees au nom
     evocateur (KEY, TOKEN, SECRET...), un nom standard connu (DEFAULT_SECRET_NAMES)
-    ou une URL dont une partie est secrete (mot de passe de DSN, parametre
-    token/password) : un `PORT=3000` sinon caviarderait le corpus. Avec `--names`,
-    chaque nom demande doit exister.
+    ou une valeur qui porte un secret (mot de passe de DSN, parametre d'URL
+    token/password, en-tete HTTP d'authentification) : un `PORT=3000` sinon
+    caviarderait le corpus. Avec `--names`, chaque nom demande doit exister.
     """
     secrets, notes, sources = [], [], []
     wanted = split_names(args.names)
@@ -334,7 +382,8 @@ def load_secrets(args):
             if wanted is not None and name not in wanted:
                 continue
             if wanted is None and not (SECRET_LIKE_NAME.search(name)
-                                       or name in DEFAULT_SECRET_NAMES):
+                                       or name in DEFAULT_SECRET_NAMES
+                                       or carries_a_secret(name, value)):
                 notes.append(
                     f"{name} : nom sans KEY/TOKEN/SECRET/PASS/CRED/AUTH et hors noms "
                     "standard, non masquee (--names pour l'imposer)")

@@ -1064,6 +1064,61 @@ class OrganTestCase(unittest.TestCase):
         self.assertIn("DEMO_DSN[password]", manifest["secret_names"])
         self.assertIn("DEMO_DSN[token]", manifest["secret_names"])
 
+    def test_the_key_of_a_header_variable_is_derived_with_from_env(self):
+        # une trace porte la cle seule, pas la variable d'en-tetes entiere : elle
+        # sortait `[CLEAN]` (#5917)
+        key = _synth("proxy-key", 32)
+        bearer = _synth("bearer", 32)
+        label = "seat-label-0001"
+        headers = f"X-Demo-Machine: {label}\nx-proxy-key: {key}\nAuthorization: Bearer {bearer}"
+        trace = self.write(
+            self.corpus / "session.jsonl",
+            json.dumps({"env": headers}) + "\n" + json.dumps({"cmd": f"curl -H {key}"}) + "\n"
+            + json.dumps({"auth": bearer, "seat": label}) + "\n" + FILLER * 2)
+
+        code, out, err, manifest = self.apply(
+            self.corpus, more=("--from-env", "DEMO_HEADERS"), env={"DEMO_HEADERS": headers})
+
+        self.assertEqual(code, 0, err)
+        self.assert_coherent(manifest, "apply")
+        self.assertEqual(self.entry(manifest, trace)["status"], "redacted")
+        self.assertFalse(contains(trace.read_bytes(), (key, bearer)))
+        for value in (key, bearer):
+            self.assertNotIn(value, out + err + json.dumps(manifest))
+        self.assertIn("DEMO_HEADERS[x-proxy-key]", manifest["secret_names"])
+        self.assertIn("DEMO_HEADERS[authorization]", manifest["secret_names"])
+        # l'etiquette du siege n'est pas un secret : elle reste lisible
+        lines = trace.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(json.loads(lines[2])["seat"], label)
+
+    def test_a_silent_name_is_kept_when_its_value_carries_a_secret(self):
+        # sans `--names` : le nom ne dit rien, la valeur si (DSN, en-tetes d'un `.env`
+        # avec `\\n` litteral) ; un mot de passe de developpement n'est pas retenu
+        password = _synth("dsn-pass", 24)
+        key = _synth("proxy-key", 32)
+        keyring = self.write(
+            self.tmp / "silent.env",
+            f"DEMO_DATABASE=postgres://store:{password}@db.example.invalid:5432/store\n"
+            f'DEMO_HEADERS="X-Demo-Machine: seat-label-0001\\nx-proxy-key: {key}'
+            # la meme cle sous deux en-tetes : la repetition n'ecarte que les URL
+            f'\\nAuthorization: Bearer {key}"\n'
+            "DEV_DATABASE=postgres://postgres:postgres@localhost:5432/postgres\n"
+            "DEV_OTHER=postgres://store:password@localhost:5432/store\n"
+            "PORT=3000\n")
+        trace = self.write(self.corpus / "a.log", FILLER * 2 + f"{password}\n{key}\n")
+        plain = self.write(self.corpus / "plain.log", "postgres password PORT=3000\n" + FILLER)
+        before = plain.read_bytes()
+
+        code, out, err, manifest = self.apply(self.corpus, keyring=keyring)
+
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.entry(manifest, trace)["occurrences"],
+                         {"DEMO_DATABASE[password]": 1, "DEMO_HEADERS[x-proxy-key]": 1})
+        self.assertFalse(contains(trace.read_bytes(), (password, key)))
+        self.assertEqual(plain.read_bytes(), before)
+        for name in ("DEV_DATABASE", "DEV_OTHER", "PORT"):
+            self.assertIn(f"Note : {name} : nom sans KEY/TOKEN", out)
+
     def test_a_value_contained_in_a_mask_is_refused(self):
         keyring = self.write(self.tmp / "mask-keyring.env", "DEMO_KEY_TRAP=REDACTED\n")
         protected = self.write(self.corpus / "trace.log", FILLER * 2 + "REDACTED\n")
@@ -2208,6 +2263,28 @@ class StreamPathTests(unittest.TestCase):
         # la forme URL-decodee d'un mot de passe est cherchable en clair
         self.assertIn(("password", "p@ss"), rlt.url_secret_parts("https://u:p%40ss@h/"))
         self.assertEqual(rlt.url_secret_parts("pas une url"), [])
+
+    def test_header_secret_parts(self):
+        cases = {
+            "x-proxy-key: k3y-value-1": [("x-proxy-key", "k3y-value-1")],
+            "Authorization: Bearer t0k-1": [("authorization", "t0k-1")],
+            "authorization:bearer  t0k-1": [("authorization", "t0k-1")],
+            "Bearer t0k-1": [("authorization", "t0k-1")],
+            # l'en-tete entier quand son contenu n'est pas « schema + un mot »
+            "Cookie: a=1; b=2": [("cookie", "a=1; b=2")],
+            # deux en-tetes : saut de ligne reel, CRLF, ou `\\n` litteral d'un `.env`
+            "X-Machine: seat\nX-Api-Key: k1": [("x-api-key", "k1")],
+            "X-Api-Key: k1\r\nX-Machine: seat": [("x-api-key", "k1")],
+            "X-Api-Key: k1\\nX-Auth-Token: k2": [("x-api-key", "k1"), ("x-auth-token", "k2")],
+            # rien a deriver : etiquette, valeur nue, URL, en-tete vide
+            "X-Machine: seat": [], "sk-valeur-nue": [], "3000": [], "X-Api-Key:": [],
+            "https://h/x": [], "keystore://u@h/x": [],
+            # un reglage en toutes lettres n'est pas un en-tete
+            "Basic formatting": [], "Token expiration": [],
+        }
+        for value, expected in cases.items():
+            with self.subTest(value=value):
+                self.assertEqual(rlt.header_secret_parts(value), expected)
 
     def test_ordered_secrets_longest_first(self):
         # BRAVO (34) est la plus longue ; ALPHA (28) en est un prefixe ; CHARLIE (28)
