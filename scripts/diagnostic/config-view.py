@@ -30,6 +30,9 @@ What is published (all non-secret by construction):
   paths, and a seat may wire anything. A file NAME is not a value. Basenames
   are lower-cased (the deployer folds case); a matcher outside the tool-name
   pattern alphabet, or an event that is not an identifier, is not copied.
+  A published name matches ``[\w.-]+`` — a token that ends in a script
+  extension but carries anything else (``--cle=VALEUR.js``) is an argument
+  with a value, not a script name: it is dropped, value and all.
   The key is ABSENT when ``settings.json`` could not be read: hooks not
   measured, never "no hook wired".
 
@@ -109,6 +112,12 @@ SCRIPT_TOKEN_PATTERN = re.compile(
     r"[^\s\"']+\.(?:js|mjs|cjs|py|ps1|sh|cmd|bat)", re.IGNORECASE
 )
 
+# A published script name is a plain file name: letters, digits, ``_``, ``.``
+# and ``-``. A token that ends in a script extension but carries anything else
+# is an ARGUMENT with a value (``--cle=VALEUR.js``, ``--reporter=x.js,``), not
+# a script name: publishing it would publish the value (review of #6038).
+SCRIPT_NAME_PATTERN = re.compile(r"[\w.-]+")
+
 # A hook EVENT is a plain identifier (PreToolUse, SessionStart...). Anything
 # else is not a hook event a settings file carries; it is dropped rather than
 # copied — an arbitrary key could carry a local path.
@@ -126,11 +135,16 @@ def _script_basenames(command):
 
     A hook command carries the local path of its script — and, in principle,
     whatever a seat wired. Only the file names leave the seat, lower-cased
-    (the deployer's own comparison folds case).
+    (the deployer's own comparison folds case) — and only those that ARE file
+    names: a token like ``--cle=VALEUR.js`` is an argument with a value, and
+    its value never leaves the seat.
     """
     names = set()
     for token in SCRIPT_TOKEN_PATTERN.findall(command):
-        names.add(token.replace("\\", "/").split("/")[-1].lower())
+        basename = token.replace("\\", "/").split("/")[-1].lower()
+        if not SCRIPT_NAME_PATTERN.fullmatch(basename):
+            continue
+        names.add(basename)
     return sorted(names)
 
 

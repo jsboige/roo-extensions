@@ -250,6 +250,26 @@ class HooksPublicationTest(unittest.TestCase):
               "scripts": ["guard-bash-composite.js"]}],
         )
 
+    def test_an_argument_that_ends_like_a_script_is_not_a_name(self):
+        """Revue de #6038 : un nom publié est un nom de fichier — lettres,
+        chiffres, ``_``, ``.``, ``-``. Un mot qui finit comme un script mais
+        porte autre chose (`--cle=VALEUR.js`) est un argument avec sa valeur :
+        il ne quitte pas le siège, valeur comprise."""
+        with open(self.settings, "w", encoding="utf-8") as handle:
+            json.dump({"hooks": {"PreToolUse": [{"hooks": [
+                {"type": "command",
+                 "command": 'node "D:/repo/scripts/hooks/guard-bash-composite.js" '
+                            '--cle=VALEUR.js --reporter=x.js,'}
+            ]}]}}, handle)
+        hooks = self._hooks()
+        self.assertEqual(
+            hooks,
+            [{"event": "PreToolUse", "matcher": "",
+              "scripts": ["guard-bash-composite.js"]}],
+        )
+        self.assertNotIn("VALEUR", json.dumps(hooks))
+        self.assertNotIn("reporter", json.dumps(hooks))
+
     def test_a_lone_object_is_one_entry_not_a_malformed_section(self):
         """The deployer wraps both hook levels in @(...): a single object is
         a one-entry hook, not nothing — dropping it would report a hook the

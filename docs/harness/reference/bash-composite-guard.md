@@ -1,7 +1,7 @@
 # Hook `guard-bash-composite` — refuse les Bash composées `cd`+`rm` (#4243) et `rm <chemin>` en position de commande (#6033), avertit de l'organe redirigé dans `tail`/`head`
 
 **Script :** [`scripts/hooks/guard-bash-composite.js`](../../../scripts/hooks/guard-bash-composite.js)
-**Tests :** [`scripts/hooks/tests/guard-bash-composite.test.js`](../../../scripts/hooks/tests/guard-bash-composite.test.js) (146 assertions, exécutées en CI — job static)
+**Tests :** [`scripts/hooks/tests/guard-bash-composite.test.js`](../../../scripts/hooks/tests/guard-bash-composite.test.js) (160 assertions, exécutées en CI — job static)
 **Origine :** issue #4243, priorité user du 18/10 — 2-3 agents gelés/jour par une attente d'approbation silencieuse.
 
 ---
@@ -107,7 +107,9 @@ un `rm` sans chemin (`find … | xargs rm -f`), un `rm` argument d'une commande 
 
 **Le volet 1 reste lu sur le texte brut.** La cause de l'attente silencieuse n'est pas isolée (#4243) :
 dès que la commande fait un `cd`, un `rm` entre guillemets ou dans un here-document est refusé aussi.
-C'est le seul cas où « un texte entre guillemets passe » ne tient pas.
+C'est le seul cas où « un texte entre guillemets passe » ne tient pas. Deux mots ne sont pas un `rm`
+lancé : `git rm`, et le motif d'une recherche — `cd x && grep -nE 'rm -rf|trap' fichier` passe
+(revue de #6037, section ci-dessous).
 
 **Limites assumées** (mesurées : sonde à 163 formes, ancienne et nouvelle garde lancées sur chacune) :
 un `rm` lancé par un fichier de script (`bash run.sh`), `find … -exec rm {} +`, un `rm` derrière `ssh`,
@@ -145,6 +147,45 @@ ici) : 16 à 40 réécritures par jour pour l'ensemble des lanes d'un siège, en
 
 **Déploiement** : aucun changement de settings — même script, même câblage ; un siège reçoit le refus à
 son prochain `git pull`. Rollback inchangé : `BASH_COMPOSITE_GUARD=0`.
+
+## Revue de #6037 — deux faux refus corrigés (#6033)
+
+**Origine** : la revue d'ai-01 sur #6037 (APPROVED, 31/12 20:03Z) a rejoué les deux versions de la garde
+sur toutes les commandes Bash de son siège — 12 962 conversations, 1 315 386 commandes distinctes
+(*mesure d'ai-01, rapportée, non remesurée ici*) : 65 commandes passent au refus par le volet `cd` + `rm`,
+dont la plupart cherchent le texte `rm` au lieu de le lancer. Deux lectures ont été corrigées dans le
+lecteur ; chacune ne couvre que son cas.
+
+**1. Le motif d'une recherche n'est pas une commande** (volet 1). `grep`, `egrep`, `fgrep`, `rg` et
+`git grep` ne lancent pas leur premier opérande : elles le cherchent. `cd x && grep -nE 'rm -rf|trap' fichier`
+était refusée — l'ancien découpage s'arrêtait au `|` du motif, le nouveau lit l'étape entière et y voyait
+un `rm`. **Seul le motif est couvert** : le premier opérande (hors options et redirections), ou l'argument de
+`-e` (`grep -e 'rm -rf' fichier`) ; lu aussi derrière une enveloppe de la table (`sudo grep -n 'rm -rf' fichier`).
+Un opérande **suivant** nommé `rm` reste lu comme avant : `cd x && grep -n motif rm fichier` est refusé.
+
+Les options de `git` à valeur séparée (`-C <chemin>`, `-c <name>=<valeur>`, `--namespace <nom>`…) ne sont
+pas une sous-commande : `cd x && git -C repo grep -n 'rm -rf' -- path` passe, comme sa forme
+`--git-dir=<chemin>` et sa forme sous enveloppe (`sudo git -C repo grep …`). Ces quatre formes étaient
+refusées par la garde de #6037.
+
+Dans une étape `git`, le mot `rm` reste couvert par la règle « `git rm` n'est pas `rm` » : un opérande de
+recherche nommé `rm` y passe (`cd x && git -C repo grep -n motif rm fichier`) — aucun `rm` n'y est exécuté.
+Le même opérande après un `grep` nu reste refusé : le volet 1 est deny-wide.
+
+**2. Un here-document ouvert dans `"$( … "` est un here-document** (volet 3). Dans
+`git commit -m "$(cat <<'EOF' … EOF)"`, un guillemet du message (`The log said "done; rm -f y"`) fermait
+celui de `-m` ; le corps n'était plus reconnu comme un here-document et `; rm -f y` était lu comme une
+commande. Le corps est le message, pas une commande. Un `rm` **après** le commit reste refusé :
+`git commit -m "$(cat <<'EOF' … EOF)" && rm -f out.js`.
+
+**Limites de cette correction** : elle lève le **volet 3** seulement. Avec un `cd` dans la même commande,
+le volet 1 lit encore le texte brut et refuse (`cd x && git commit -m "$(cat <<'EOF' … EOF)"` reste
+refusé) ; un here-document ouvert entre accents graves passait déjà.
+
+**Assertions** : 160 (146 + 14 — 10 formes passantes, 2 refusées, 2 refus du volet 1). Mesuré sur
+po-2024, la garde de #6037 et la garde modifiée lancées sur les mêmes commandes : les 146 assertions
+d'avant restent vertes ; 9 des 10 formes passantes étaient refusées (exit 2) et passent (exit 0) ; la
+dixième — l'opérande `rm` d'une recherche `git` — passait déjà.
 
 ## Câblage
 
