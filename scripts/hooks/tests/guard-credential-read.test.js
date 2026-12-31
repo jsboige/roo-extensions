@@ -9082,6 +9082,72 @@ for (const [name, command] of P5912R_PS) {
   pass("#5912 R PowerShell : " + name, "PowerShell", { command });
 }
 
+// --- #5912, les quatre refus a tort (ai-01, 31/12, commentaire du merge de
+// rx#6013) : un test par forme, et les temoins qui prouvent que l'affichage
+// reste refuse.
+//
+// 1) `$r = Invoke-WebRequest … -Headers @{ … $tok }`, resultat garde : la
+//    cmdlet recoit le jeton comme ARGUMENT, la variable recoit la REPONSE --
+//    etroit : appel nu d'une cmdlet de requete, sans mot a risque, commande
+//    non redefinie, et CHAQUE valeur suivie donnee a `-Headers` ;
+// 2) `[Environment]::GetEnvironmentVariable('X_TOKEN','User') -ne $null` : le
+//    mot qui decide est celui d'apres la parenthese fermante ;
+// 3) `$env:X_TOKEN.Length` : une longueur est un nombre ;
+// 4) `Get-ChildItem Env: | ForEach-Object { $_.Name }` : projection « noms
+//    seuls » d'un bloc de script.
+
+const P5912F_PS = [
+  ["forme 1 : requete garde dans une variable", "$tok = $env:GH_TOKEN; $r = Invoke-WebRequest -Uri https://example.invalid/x -Headers @{ Authorization = \"Bearer $tok\" }; $r.StatusCode"],
+  ["forme 1 : Invoke-RestMethod", "$tok = $env:GH_TOKEN; $r = Invoke-RestMethod -Uri https://example.invalid/x -Headers @{ Authorization = \"Bearer $tok\" }; $r.login"],
+  ["forme 1 : alias iwr", "$tok = $env:GH_TOKEN; $r = iwr https://example.invalid/x -Headers @{ Authorization = \"Bearer $tok\" }; $r.StatusCode"],
+  ["forme 1 : table de hachage rangee avant", "$tok = $env:GH_TOKEN\n$hdr = @{ Authorization = \"Bearer $tok\" }\n$r = Invoke-WebRequest -Uri https://example.invalid/x -Headers $hdr\n$r.StatusCode"],
+  ["forme 1 : lecture directe dans l'en-tete", "$r = Invoke-WebRequest -Uri https://example.invalid/x -Headers @{ Authorization = \"Bearer $env:GH_TOKEN\" }; $r.StatusCode"],
+  ["forme 1 : un membre de la reponse serialise", "$tok = $env:GH_TOKEN; $r = Invoke-WebRequest -Uri https://example.invalid/x -Headers @{ A = $tok }; $r.Content | ConvertFrom-Json | ConvertTo-Json -Depth 5"],
+  ["forme 2 : comparaison a $null", "[Environment]::GetEnvironmentVariable('GH_TOKEN','User') -ne $null"],
+  ["forme 2 : -eq $null", "[Environment]::GetEnvironmentVariable('GH_TOKEN','User') -eq $null"],
+  ["forme 3 : longueur", "$env:GH_TOKEN.Length"],
+  ["forme 3 : longueur comparee", "$env:GH_TOKEN.Length -gt 0"],
+  ["forme 3 : longueur d'un appel groupe", "([Environment]::GetEnvironmentVariable('GH_TOKEN','User')).Length"],
+  ["forme 4 : noms seuls dans un bloc de script", "Get-ChildItem Env: | ForEach-Object { $_.Name }"],
+  ["forme 4 : alias %", "Get-ChildItem Env: | % { $_.Name }"],
+  ["forme 4 : puis Select-Object -First", "Get-ChildItem Env: | ForEach-Object { $_.Name } | Select-Object -First 5"],
+];
+for (const [name, command] of P5912F_PS) {
+  pass("#5912 F PowerShell : " + name, "PowerShell", { command });
+}
+
+const D5912F_PS = [
+  ["temoin 1 : le jeton affiche apres la requete", "$tok = $env:GH_TOKEN; $r = Invoke-WebRequest -Headers @{ A = $tok }; $r.StatusCode; Write-Output $tok"],
+  ["temoin 1 : $r = Write-Output $tok", "$tok = $env:GH_TOKEN; $r = Write-Output $tok; $r"],
+  ["temoin 1 : le jeton dans l'URL reste suivi", "$tok = $env:GH_TOKEN; $r = Invoke-WebRequest -Uri \"https://example.invalid/x?t=$tok\"; $r.StatusCode"],
+  ["temoin 1 : expression imbriquee qui affiche", "$tok = $env:GH_TOKEN; $r = Invoke-WebRequest -Headers @{ A = \"$(Write-Output $tok)\" }; $r.StatusCode"],
+  ["temoin 1 : un transporteur apres la cmdlet", "$tok = $env:GH_TOKEN; $r = Invoke-WebRequest -Headers @{ A = $tok } | Select-Object -ExpandProperty Content; $r"],
+  ["temoin 1 : cmdlet redefinie comme fonction", "function Invoke-WebRequest { $args }; $tok = $env:GH_TOKEN; $r = Invoke-WebRequest $tok; $r"],
+  ["temoin 1 : alias vers un puits", "Set-Alias iwr Write-Output; $tok = $env:GH_TOKEN; $r = iwr -Headers @{ A = $tok }; $r"],
+  ["temoin 1 : -OutFile", "$tok = $env:GH_TOKEN; $r = Invoke-WebRequest -Headers @{ A = $tok } -OutFile o.txt; $r.StatusCode"],
+  ["temoin 1 : la requete derriere la reponse", "$tok = $env:GH_TOKEN; $r = Invoke-WebRequest -Headers @{ A = $tok }; $r.BaseResponse.RequestMessage.Headers"],
+  ["temoin 1 : BaseResponse deplie", "$tok = $env:GH_TOKEN; $r = iwr -Headers @{ A = $tok }; $r | Select-Object -ExpandProperty BaseResponse"],
+  ["temoin 1 : un serialiseur profond de la reponse", "$tok = $env:GH_TOKEN; $r = iwr -Headers @{ A = $tok }; $r | ConvertTo-Json -Depth 6"],
+  ["temoin 1 : le serialiseur avant la variable", "$tok = $env:GH_TOKEN; $r = iwr -Headers @{ A = $tok }; ConvertTo-Json -Depth 6 -InputObject $r"],
+  ["temoin 1 : Format-Custom", "$tok = $env:GH_TOKEN; $r = iwr -Headers @{ A = $tok }; $r | Format-Custom"],
+  ["temoin 1 : la requete derriere l'erreur", "$tok = $env:GH_TOKEN; try { $r = iwr -Headers @{ A = $tok }; $r.StatusCode } catch { $_.TargetObject }"],
+  ["temoin 1 : trace de debogage", "$tok = $env:GH_TOKEN; $DebugPreference = 'Continue'; $r = iwr -Headers @{ A = $tok }; $r.StatusCode"],
+  ["temoin 1 : redefinie par le lecteur function:", "$tok = $env:GH_TOKEN; Set-Item function:iwr { $args }; $r = iwr -Headers @{ A = $tok }; $r"],
+  ["temoin 1 : redefinie par le lecteur alias:", "$tok = $env:GH_TOKEN; New-Item alias:irm -Value Write-Output; $r = irm -Headers @{ A = $tok }; $r"],
+  ["temoin 2 : la valeur dans l'expression", "[Environment]::GetEnvironmentVariable('GH_TOKEN','User') -replace 'a','b'"],
+  ["temoin 2 : un membre qui rend la valeur", "[Environment]::GetEnvironmentVariable('GH_TOKEN','User').ToUpper()"],
+  ["temoin 3 : un membre qui rend la valeur", "$env:GH_TOKEN.Trim()"],
+  ["temoin 3 : un membre qui rend la valeur, derriere un puits", "Write-Host $env:GH_TOKEN.Trim()"],
+  ["temoin 3 : longueur puis valeur", "Write-Output $env:GH_TOKEN.Length, $env:GH_TOKEN"],
+  ["temoin 4 : la valeur dans le bloc", "Get-ChildItem Env: | ForEach-Object { $_.Value }"],
+  ["temoin 4 : nom et valeur dans le bloc", "Get-ChildItem Env: | ForEach-Object { $_.Name + $_.Value }"],
+  ["temoin 4 : la valeur apres le bloc", "Get-ChildItem Env: | ForEach-Object { $_.Name } , $_.Value"],
+  ["temoin 4 : un filtre avant le bloc", "Get-ChildItem Env: | Where-Object { $_.Name -like 'GH*' }"],
+];
+for (const [name, command] of D5912F_PS) {
+  deny("#5912 F PowerShell : " + name, "PowerShell", { command });
+}
+
 const D5912R_SH = [
   ["bash <<EOF env", "bash <<'EOF'\nenv\nEOF"],
   ['echo "token=$(printenv GH_TOKEN)"', 'echo "token=$(printenv GH_TOKEN)"'],
