@@ -102,6 +102,32 @@ def project_settings_paths(repo_root):
             for name in ("settings.json", "settings.local.json")]
 
 
+def seat_settings_paths(settings_path):
+    """The settings files of the seat: the active one and its provider profiles.
+
+    A seat that switches provider keeps one file per provider (``settings.anthropic.json``,
+    ``settings.claudish.json``) and swaps the active one in place of ``settings.json``.
+    A permission written in a profile is therefore live: it is read as soon as the seat
+    switches to that provider. The backups (``.backup-``/``.bak-``) are inert and are left
+    out.
+    """
+    paths = [settings_path]
+    folder = os.path.dirname(os.path.abspath(settings_path))
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return paths
+    for name in names:
+        if not name.startswith("settings.") or not name.endswith(".json"):
+            continue
+        if ".backup-" in name or ".bak-" in name:
+            continue
+        path = os.path.join(folder, name)
+        if path not in paths:
+            paths.append(path)
+    return paths
+
+
 def read_settings(path):
     """The parsed settings of a file, or ``None`` when it is absent or unreadable."""
     if not os.path.isfile(path):
@@ -173,7 +199,19 @@ def survivors(repo_root, settings_list):
 def report(repo_root, settings_path, settings):
     """The readiness of a seat: the repository grants, the seat settings and the project ones."""
     repo = repo_findings(repo_root)
-    seat = settings_findings(settings)
+    seat = []
+    seat_settings = [(os.path.basename(settings_path), settings)]
+    seat.extend(settings_findings(settings, os.path.basename(settings_path)))
+    active = os.path.abspath(settings_path)
+    for path in seat_settings_paths(settings_path):
+        if os.path.abspath(path) == active:
+            continue
+        content = read_settings(path)
+        if content is None:
+            continue
+        label = os.path.basename(path)
+        seat_settings.append((label, content))
+        seat.extend(settings_findings(content, label))
     project = []
     project_settings = []
     for path in project_settings_paths(repo_root):
@@ -183,8 +221,7 @@ def report(repo_root, settings_path, settings):
         label = os.path.relpath(path, str(repo_root)).replace("\\", "/")
         project_settings.append((label, content))
         project.extend(settings_findings(content, label))
-    agent, command, hook = survivors(repo_root,
-                                     [(os.path.basename(settings_path), settings)] + project_settings)
+    agent, command, hook = survivors(repo_root, seat_settings + project_settings)
     return {
         "repo_root": repo_root,
         "settings_path": settings_path,

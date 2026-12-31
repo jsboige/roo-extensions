@@ -234,6 +234,26 @@ class SettingsTest(unittest.TestCase):
             result = seat.report(root, "settings.json", {"permissions": {"allow": []}})
             self.assertTrue(result["ready"], result["findings"])
 
+    def test_a_provider_profile_of_the_seat_is_read(self):
+        # A seat that switches provider keeps one settings file per provider and swaps
+        # the active one in place of settings.json: a permission written in a profile is
+        # live as soon as the seat switches to that provider.
+        with tempfile.TemporaryDirectory() as home:
+            active = os.path.join(home, "settings.json")
+            with open(active, "w", encoding="utf-8") as handle:
+                json.dump({"permissions": {"allow": []}}, handle)
+            with open(os.path.join(home, "settings.anthropic.json"), "w", encoding="utf-8") as handle:
+                json.dump({"permissions": {"allow": ["mcp__roo-state-manager__roosync_dashboard"]}}, handle)
+            with open(os.path.join(home, "settings.json.backup-20260101"), "w", encoding="utf-8") as handle:
+                json.dump({"permissions": {"allow": ["mcp__roo-state-manager__roosync_dashboard"]}}, handle)
+            result = seat.report(os.path.join(tempfile.gettempdir(), "no-repo-5914"), active,
+                                 {"permissions": {"allow": []}})
+            self.assertFalse(result["ready"])
+            self.assertTrue(any("settings.anthropic.json" in line for line in result["findings"]),
+                            result["findings"])
+            # the backup is inert: it is not read
+            self.assertFalse(any("backup" in line for line in result["findings"]), result["findings"])
+
 
 if __name__ == "__main__":
     unittest.main()
