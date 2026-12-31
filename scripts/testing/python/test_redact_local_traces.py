@@ -1705,7 +1705,7 @@ class StreamPathTests(unittest.TestCase):
             handle.write(buf)
         del buf
 
-        # Le plancher de l'interpreteur depend du siege (11 a 72 Mio mesures le
+        # Le plancher de l'interpreteur depend du siege (21 a 72 Mio mesures le
         # 31/12/2026) : le pic se compare a celui du meme organe sur un temoin de
         # quelques octets, pas a une valeur absolue.
         witness = self.tmp / "witness.jsonl"
