@@ -116,8 +116,10 @@ Describe 'Pre-flight Claude login expiry (#5484)' {
         $preflight | Should -Match ([regex]::Escape(". (Join-Path `$PSScriptRoot '..\common\claude-login-expiry.ps1')"))
     }
 
-    It 'both executor entry points name the [LOGIN-EXPIRY] relay' {
+    It 'the executor entry point names the [LOGIN-EXPIRY] relay, and the command hands over to it' {
+        # #5627 : one carrier. The relay is demanded of the skill; the command
+        # is demanded to point at it.
         (Get-Content (Join-Path $script:repo '.claude/skills/executor/SKILL.md') -Raw) | Should -Match '\[LOGIN-EXPIRY\]'
-        (Get-Content (Join-Path $script:repo '.claude/commands/executor.md') -Raw) | Should -Match '\[LOGIN-EXPIRY\]'
+        (Get-Content (Join-Path $script:repo '.claude/commands/executor.md') -Raw) | Should -Match 'skills[\\/]executor[\\/]SKILL\.md'
     }
 }

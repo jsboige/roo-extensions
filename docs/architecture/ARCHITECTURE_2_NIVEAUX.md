@@ -385,7 +385,7 @@ L'architecture SDDD 2-niveaux vise à **optimiser les coûts et les performances
 
 - [`roo-config/model-configs.json`](../../roo-config/model-configs.json) - Configuration modèles
 - [`roo-config/settings/modes.json`](../../roo-config/settings/modes.json) - Modes Roo
-- [`.claude/commands/executor.md`](../../.claude/commands/executor.md) - Protocole exécutant
+- [`.claude/skills/executor/SKILL.md`](../../.claude/skills/executor/SKILL.md) - Protocole exécutant (`.claude/commands/executor.md` n'en est que le pointeur depuis #5627)
 - `../../.claude/local/` - Communication locale
 
 ---

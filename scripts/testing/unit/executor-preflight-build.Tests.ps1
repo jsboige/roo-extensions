@@ -28,8 +28,11 @@ Describe 'Executor transactional build pre-flight' {
         $preflight | Should -Match 'must run from main'
     }
 
-    It 'gates both executor entry points on the MCP inbox before shell pre-flight' {
-        foreach ($entryPoint in @($skill, $command)) {
+    It 'gates the executor entry point on the MCP inbox before shell pre-flight, and the command hands over to it' {
+        # #5627 : the command is a pointer to the skill (one carrier, not two).
+        # The gate is therefore required of the skill alone; the command is
+        # required to point at the skill that carries it.
+        foreach ($entryPoint in @($skill)) {
             $inboxGate = $entryPoint.IndexOf('[INBOX-GATE]')
             $inboxCall = $entryPoint.IndexOf('roosync_messages(action:')
             $preflight = $entryPoint.IndexOf('executor-preflight.ps1')
@@ -43,6 +46,7 @@ Describe 'Executor transactional build pre-flight' {
             $gateBlock | Should -Match 'STOP & REPAIR'
             $gateBlock | Should -Not -Match 'Get-ChildItem'
         }
+        $command | Should -Match 'skills[\\/]executor[\\/]SKILL\.md'
     }
 
     It 'orders pull, submodule materialization, then the strict freshness helper' {
@@ -157,12 +161,15 @@ Describe 'Executor transactional build pre-flight' {
         $fresh | Should -Match '\$RequireFresh -and \$restartRequired'
     }
 
-    It 'routes both executor entry points through the transactional pre-flight' {
+    It 'routes the executor entry point through the transactional pre-flight, and the command hands over to it' {
+        # #5627 : the same conduct, demanded of the one carrier that carries it.
+        # The command used to state it in its shell form (`$LASTEXITCODE -eq 10`
+        # then 'Restart VS Code requis'); the skill states it as the exit-10
+        # conduct ("Exit `10`" -> restart VS Code). No guard is dropped.
         $skill | Should -Match 'executor-preflight\.ps1'
-        $command | Should -Match 'executor-preflight\.ps1'
         $skill | Should -Match 'Exit `10`'
-        $command | Should -Match '\$LASTEXITCODE -eq 10'
-        $command | Should -Match 'Restart VS Code requis'
+        $skill | Should -Match 'restart VS Code immediatement'
+        $command | Should -Match 'skills[\\/]executor[\\/]SKILL\.md'
     }
 
     It 'keeps a missing MCP path non-blocking for legacy helper callers' {

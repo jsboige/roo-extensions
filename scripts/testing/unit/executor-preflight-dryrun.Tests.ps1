@@ -253,7 +253,8 @@ Describe 'Executor pre-flight dry run (-DryRun)' {
             $block.Value | Should -Match "Read-DryGit \`$drySubPath '-c core\.quotepath=false diff-index --name-only HEAD'"
             $block.Value | Should -Not -Match "Read-DryGit \`$\w+ '-c core\.quotepath=false diff --name-only HEAD'"
             $skill | Should -Match '-DryRun'
-            $command | Should -Match '-DryRun'
+            # #5627 : the command is a pointer to the skill that carries it.
+            $command | Should -Match 'skills[\\/]executor[\\/]SKILL\.md'
         }
     }
 

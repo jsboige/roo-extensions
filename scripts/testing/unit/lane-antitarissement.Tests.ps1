@@ -86,9 +86,10 @@ Describe 'Anti-tarissement lane tooling (#3675, ADR 016)' {
             (Get-Content $adr016Path -Raw) | Should -Match 'ADR 016'
         }
 
-        It 'SKILL.md and executor.md reference ADR 016' {
+        # #5627: the skill is the only carrier; the command must hand over to it.
+        It 'SKILL.md references ADR 016, and the command hands over to it' {
             $skill | Should -Match 'ADR 016'
-            $command | Should -Match 'ADR 016'
+            $command | Should -Match 'skills[\\/]executor[\\/]SKILL\.md'
         }
 
         It 'ADR implementation table no longer cites an undelivered rules file' {

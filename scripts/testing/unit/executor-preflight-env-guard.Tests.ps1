@@ -247,7 +247,7 @@ Describe 'Executor pre-flight live RSM config check (#5218)' {
         }
     }
 
-    Context 'Last mile: both executor entry points name the verdict and its remedy' {
+    Context 'Last mile: the executor entry point names the verdict and its remedy, and the command hands over to it' {
 
         BeforeAll {
             $skillPath   = Join-Path $repoRoot '.claude/skills/executor/SKILL.md'
@@ -261,9 +261,12 @@ Describe 'Executor pre-flight live RSM config check (#5218)' {
             $script:skill | Should -Match 'restore-mcp-env\.ps1'
         }
 
-        It 'the command names [ENV-MISSING] and restore-mcp-env.ps1' {
-            $script:command | Should -Match '\[ENV-MISSING\]'
-            $script:command | Should -Match 'restore-mcp-env\.ps1'
+        It 'the command hands over to the skill, and keeps no second copy of the verdict' {
+            # #5627 : the command was required to name the verdict and the
+            # remedy too. It is a pointer now : it must point at the skill that
+            # names them, and it must not carry a copy of them anymore.
+            $script:command | Should -Match 'skills[\\/]executor[\\/]SKILL\.md'
+            $script:command | Should -Not -Match '\[ENV-MISSING\]'
         }
     }
 }

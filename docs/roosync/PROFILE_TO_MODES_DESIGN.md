@@ -277,6 +277,12 @@ Added "Detection des dispatchs de config" step to executor Phase 1:
 3. Post `[DONE]` with result
 4. Skip if idempotency key matches already-applied version (post `[ACK]` only)
 
+> **Note (#5627, 31/12/2026).** Ce pas n'est **plus dans le skill** `executor` (`.claude/skills/executor/SKILL.md`),
+> qui reste le seul porteur du contrat ; `.claude/commands/executor.md` n'est plus qu'un pointeur vers
+> lui, et l'ancien texte est conservé mot pour mot dans
+> [`executor-command-legacy.md`](../harness/reference/executor-command-legacy.md). Ce § 8.3 est donc la
+> seule description alive de ce pas côté exécuteur.
+
 ### 8.4 Idempotency
 
 Each dispatch includes an idempotency key `<profileName>:<version>`. Executors check before applying to prevent double-apply on scheduler restart or repeated ticks.

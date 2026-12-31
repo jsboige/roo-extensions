@@ -6,9 +6,11 @@
 Describe 'Harness amplification control contract' {
     BeforeAll {
         $repoRoot = (Resolve-Path "$PSScriptRoot\..\..\..").Path
+        # #5627 : `.claude/commands/executor.md` was a second copy of the
+        # executor contract. It is a pointer to the skill since then, so the
+        # skill is the carrier and the command is checked as a pointer.
         $carrierPaths = @(
             '.claude/commands/coordinate.md',
-            '.claude/commands/executor.md',
             '.claude/skills/executor/SKILL.md',
             '.claude/configs/user-global-claude.md'
         )
@@ -16,6 +18,7 @@ Describe 'Harness amplification control contract' {
         foreach ($relativePath in $carrierPaths) {
             $carriers[$relativePath] = Get-Content (Join-Path $repoRoot $relativePath) -Raw
         }
+        $command = Get-Content (Join-Path $repoRoot '.claude/commands/executor.md') -Raw
         $script:ci = Get-Content (Join-Path $repoRoot '.github/workflows/ci.yml') -Raw
 
         function Get-AmplificationContractViolations {
@@ -96,17 +99,19 @@ Describe 'Harness amplification control contract' {
     }
 
     It 'rejects a reintroduced numeric production quota' {
-        $mutant = $carriers['.claude/commands/executor.md'] + "`nObjectif : 2-3 taches substantielles par session minimum.`n"
+        # #5627 : the mutant is built on the skill, the carrier of the
+        # executor contract since the command became a pointer.
+        $mutant = $carriers['.claude/skills/executor/SKILL.md'] + "`nObjectif : 2-3 taches substantielles par session minimum.`n"
         @(Get-AmplificationContractViolations -Text $mutant) | Should -Contain 'numeric task quota'
     }
 
     It 'rejects a reintroduced per-cycle artefact quota' {
-        $mutant = $carriers['.claude/commands/executor.md'] + "`n- Anti-spam : $([char]0x2265)1 artefact/cycle sinon [INFO].`n"
+        $mutant = $carriers['.claude/skills/executor/SKILL.md'] + "`n- Anti-spam : $([char]0x2265)1 artefact/cycle sinon [INFO].`n"
         @(Get-AmplificationContractViolations -Text $mutant) | Should -Contain 'per-cycle artefact quota'
     }
 
     It 'rejects a reintroduced per-action reporting quota' {
-        $mutant = $carriers['.claude/commands/executor.md'] + "`nRapporter la progression apr$([char]0x00E8)s chaque action majeure.`n"
+        $mutant = $carriers['.claude/skills/executor/SKILL.md'] + "`nRapporter la progression apr$([char]0x00E8)s chaque action majeure.`n"
         @(Get-AmplificationContractViolations -Text $mutant) | Should -Contain 'per-action reporting quota'
     }
 
@@ -123,19 +128,21 @@ Describe 'Harness amplification control contract' {
             $detail | Should -Match $needle
         }
         foreach ($worker in @(
-            '.claude/commands/executor.md',
             '.claude/skills/executor/SKILL.md',
             '.claude/commands/coordinate.md'
         )) {
             $carriers[$worker] | Should -Match 'global-rules-detail\.md' -Because "$worker must point at the single enumeration"
         }
+        # #5627 : the command is a pointer, not a carrier ; it must hand over to
+        # the carrier that points at the single enumeration.
+        $command | Should -Match 'skills[\\/]executor[\\/]SKILL\.md' -Because 'the command must hand over to the carrier of the enumeration'
     }
 
     It 'rejects a carrier that re-lists the security reads instead of pointing at them' {
         # The coordinator file kept its own copy of the enumeration (found
         # 30/10, after the enumeration had been centralised for the workers).
         # Two copies drift — the stale one is the one that gets read.
-        $mutant = $carriers['.claude/commands/executor.md'] + "`n- supprimer une lecture de securite : surface complete de PR avant review/merge, fraicheur avant`n  livraison, assertion d'identite dans la commande qui agit, verification post-action, relecture`n  differee de fermeture.`n"
+        $mutant = $carriers['.claude/skills/executor/SKILL.md'] + "`n- supprimer une lecture de securite : surface complete de PR avant review/merge, fraicheur avant`n  livraison, assertion d'identite dans la commande qui agit, verification post-action, relecture`n  differee de fermeture.`n"
         @(Get-AmplificationContractViolations -Text $mutant) | Should -Contain 'security reads duplicated in a carrier'
     }
 
