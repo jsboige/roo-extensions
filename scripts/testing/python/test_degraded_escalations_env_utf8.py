@@ -392,7 +392,7 @@ class Cp1252Output(unittest.TestCase):
         src = SCRIPT.read_text(encoding="utf-8")
         mutated, count = _RECONFIGURE_LOOP.subn("\n", src)
         self.assertEqual(
-            count, 1,
+            count, 2,
             "la boucle de reconfigure stdout/stderr est introuvable ou ambigue "
             f"({count} occurrence(s)) — le temoin negatif cp1252 ne peut pas "
             "etre arme ; mettre a jour la regex de ce wrapper")

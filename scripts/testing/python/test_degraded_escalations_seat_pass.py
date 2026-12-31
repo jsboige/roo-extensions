@@ -528,6 +528,25 @@ class TwoProcessesOneSeat(_SeatCase):
             self.child_env.pop(key, None)
         os.environ["COMPUTERNAME"] = "xproc-seat"
 
+    def test_cached_output_survives_cp1252_redirect(self):
+        cde.write_seat_pass(cde.seat_pass_path(), record(
+            seat="xproc-seat", text="stored character ᵉ ⇒\n",
+            json={"exit": 2, "reason": "ᵉ ⇒"}))
+        env = self.child_env.copy()
+        env["PYTHONIOENCODING"] = "cp1252"
+        for extra in ([], ["--json"]):
+            with self.subTest(extra=extra):
+                output = self.root / "redirected.out"
+                with output.open("wb") as out:
+                    proc = subprocess.run(
+                        [sys.executable, str(SCRIPT), "--author", LANE, *extra],
+                        env=env, stdout=out, stderr=subprocess.PIPE, timeout=30)
+                self.assertEqual(proc.returncode, 2, proc.stderr.decode("utf-8", "replace"))
+                text = output.read_bytes().decode("utf-8")
+                self.assertIn("ᵉ ⇒", text)
+                if extra:
+                    self.assertEqual(json.loads(text)["exit"], 2)
+
     def test_second_process_returns_the_first_result_in_under_5_seconds(self):
         first = subprocess.run(
             [sys.executable, str(self.driver), str(SCRIPT),
