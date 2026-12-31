@@ -72,7 +72,7 @@ ces positions :
 | après un mot-clé de PowerShell | `return`, `throw` |
 | après une affectation | `$x = Get-Content .env`, `$x += Get-Content .env`, `$h['k'] = Get-Content .env`, `$a[0] = Get-Content .env`, `FOO=1 cat .env` |
 | après une enveloppe | `sudo`, `command`, `exec`, `env`, `cmd /c`, `cmd /k`, `cmd /r`, `powershell -Command`, `pwsh -Command`, `powershell -ExecutionPolicy Bypass -Command`, `"C:/Program Files/PowerShell/7/pwsh.exe" -Command`, `pwsh -CommandWithArgs` (ces trois dernières depuis #5483 ; depuis #5486 : les préfixes de `-Command` — `-Co`, `-Com`, `-Comm`… —, un `--%` entre les interrupteurs, `powershell -NoProfile --% -Command`, et depuis sa revue, sous l'outil `PowerShell`, un `--%` entre un interrupteur et sa valeur, `powershell -ExecutionPolicy --% Bypass -Command`, plus un jeton `--…` pris pour valeur, `powershell -ExecutionPolicy --Bypass -Command` ; depuis #5525, l'enveloppe **sans interrupteur terminal** — la commande implicite de l'hôte de 5.1 : `powershell -NoProfile gc .env`, `powershell gc .env`, `powershell -ExecutionPolicy Bypass gc .env`, et sous bash `powershell -NoProfile -ExecutionPolicy --% gc .env`), `xargs`, `timeout`, `nice`, `nohup` |
-| après une enveloppe **avec ses options** (#5331) | `env -u HOME cat .env`, `env -C . cat .env`, `env --unset=X cat .env`, `env -i /bin/cat .env`, `env -- cat .env`, `command -p cat .env`, `command -- cat .env`, `exec -a z cat .env`, `exec -c cat .env`, `nice -n 10 cat .env`, `timeout -k 5 10 cat .env`, `timeout -s KILL 5 cat .env`, `xargs -n 1 cat .env` — une option **qui prend un argument**, `--`, une enveloppe **répétée** (`nice -n 10 nice -n 10 cat .env`) ; l'option est lue avec sa valeur, collée (`-n5`, `--signal=KILL`) ou séparée (`-n 5`) |
+| après une enveloppe **avec ses options** (#5331) | `env -u HOME cat .env`, `env -C . cat .env`, `env --unset=X cat .env`, `env -i /bin/cat .env`, `env -- cat .env`, `command -p cat .env`, `command -- cat .env`, `exec -a z cat .env`, `exec -c cat .env`, `nice -n 10 cat .env`, `timeout -k 5 10 cat .env`, `timeout -s KILL 5 cat .env`, `xargs -n 1 cat .env` — une option **qui prend un argument**, `--`, une enveloppe **répétée** (`nice -n 10 nice -n 10 cat .env`) ; l'option est lue avec sa valeur, collée (`-n5`, `--signal=KILL`) ou séparée (`-n 5`) ; les options courtes groupées (`xargs -rn1`, `xargs -0r`, `env -vu HOME`) et toute option inconnue en `-…` sont sautées |
 | après une enveloppe **par son chemin complet** (#5331) | `/usr/bin/env cat .env`, `/usr/bin/nohup cat .env`, `/usr/bin/timeout 5 cat .env`, `/usr/bin/xargs cat .env`, `C:\Windows\System32\cmd.exe /c type .env`, `cmd /c C:\Windows\System32\cmd.exe /c type .env` |
 | après une enveloppe **qui n'était pas listée** (#5331) | `stdbuf -o0 cat .env`, `stdbuf -oL cat .env`, `coproc cat .env` (le `coproc` de bash lit le fichier dans un tube), `cmd /c start /wait /b cmd /c type .env` (`start` de cmd.exe) |
 | après un préfixe de chemin | `/usr/bin/cat`, `.\cat` |
@@ -1792,12 +1792,15 @@ déploie rien.
     Git Bash sur `myia-web2` ; sur ce siège `env -i FOO=1 cat .env` ne lit rien — sans `PATH`, `cat`
     n'est pas trouvé — et `sudo` est absent). **Depuis #5331**, l'option est lue **avec sa valeur**,
     collée (`-n5`, `--signal=KILL`) ou séparée (`-n 5`), pour `env`, `command`, `exec`, `nice`,
-    `timeout` et `xargs` ; `timeout 5 cat .env` et `timeout --kill-after=1 5 cat .env` étaient déjà
-    refusés. **Résidus mesurés, non corrigés** (le shell lit le fichier, la garde passe) : l'option
-    d'une enveloppe **hors de cette liste** — `sudo -u root cat .env` (`sudo` n'a pas d'option lue),
-    `env -S cat .env` (le `--split-string` de GNU env est lu comme une valeur) ; une option longue
-    de `xargs` à valeur **séparée** (`xargs --max-args 1 cat .env`) ; le `start` de cmd.exe appelé
-    par son chemin (`C:\Windows\System32\start.exe /wait cmd /c type .env`).
+    `timeout`, `xargs` et `stdbuf` ; `timeout 5 cat .env` et `timeout --kill-after=1 5 cat .env`
+    étaient déjà refusés. **Tout mot en `-…` compte comme une option** (revue ai-01 du 31/12) : une
+    liste fermée d'options laissait passer 17 formes que `main` refusait et qui affichent le fichier
+    (`xargs -rn1`, `xargs -0r`, `timeout -v 5`, `nice --`). **Résidus mesurés, non corrigés** (le shell
+    lit le fichier, la garde passe) : l'option d'une enveloppe **hors de cette liste** —
+    `sudo -u root cat .env` (`sudo` n'a pas d'option lue) ; `wsl cat .env` ; une valeur qui est un
+    séparateur (`xargs -d , cat .env`) ; une durée sans chiffre de tête ou hexadécimale
+    (`timeout .5 cat .env`, `timeout 0x5 cat .env`) ; le `start` de cmd.exe appelé par son chemin
+    (`C:\Windows\System32\start.exe /wait cmd /c type .env`).
 
   - **66 formes sont refusées alors que le shell ne lit pas.** 29 existaient déjà sur `main`
     (première passe : le verbe et la cible dans le même segment — `echo 'cat .env'`,
@@ -2086,7 +2089,7 @@ déploie rien.
   n'est pas trouvé ; `cmd //c start /wait cmd /c type .env` : `start` détache la sortie sous Git
   Bash) — un refus en trop, de la classe assumée.
   Ce qui **passe encore et lit** (témoin de vrai shell du 30/12, bash 5.3.15 et PowerShell 5.1 /
-  pwsh 7, sentinelle `SENTINEL5331`) : `env -S cat .env` (le `--split-string` de GNU env), 
+  pwsh 7, sentinelle `SENTINEL5331`) :
   `xargs -a .env echo` (le fichier est la liste d'arguments), `sed -n '1,$p' .env`, `awk '{print}' .env`,
   `grep '' .env`, `cp .env /dev/stdout`, `tr a-z A-Z < .env` et `findstr "^" .env` (sous l'outil
   PowerShell : la sentinelle y est affichée). Restent aussi, sans lecture complète, `grep cat .env`

@@ -3260,6 +3260,32 @@ const D5331_ENV_DENY = [
 for (const [name, tool, command] of D5331_ENV_DENY) {
   deny("#5331 " + name, tool, { command });
 }
+// Les options d'une enveloppe (revue ai-01 du 31/12). Les premieres etaient
+// refusees par `main` et passaient avec une liste FERMEE d'options ; les
+// suivantes passaient partout. Toutes affichent la sentinelle dans un vrai
+// bash (Git Bash, myia-ai-01), sauf `timeout -fv` (une version de `timeout`
+// sans ces options courtes).
+const D5331_OPTIONS_DENY = [
+  // refusees par `main` : la liste d'options ne doit pas les rouvrir
+  "xargs -rn1 cat .env", "xargs -0r cat .env", "xargs -0n1 cat .env", "xargs -rt cat .env",
+  "xargs -x cat .env", "xargs -i cat .env", "xargs -l cat .env", "xargs -p cat .env",
+  "xargs -- cat .env", "xargs --replace cat .env", "xargs --process-slot-var=X cat .env",
+  "nice --10 cat .env", "nice -- cat .env", "timeout -v 5 cat .env", "timeout -fv 5 cat .env",
+  "timeout -vk1 5 cat .env", "timeout -- 5 cat .env",
+  // passaient sur `main`
+  "env -uHOME cat .env", "env -vu HOME cat .env", "env -S cat .env",
+  "env --default-signal=PIPE cat .env", "exec -cla z cat .env", "nice --adjustment 5 cat .env",
+  "nice -n 5 -- cat .env", "timeout --kill-after 1 5 cat .env", "timeout --signal KILL 5 cat .env",
+  "stdbuf -o L cat .env", "stdbuf --output L cat .env", "xargs -P 4 cat .env",
+  "xargs -rI X cat .env", "xargs -i nice -n 1 cat .env",
+];
+for (const command of D5331_OPTIONS_DENY) {
+  deny("#5331 options : " + command, "Bash", { command });
+}
+// Le mot pris pour la VALEUR d'une option n'est pas la commande : rien n'est lu.
+for (const command of ["env -u cat ls .env", "xargs -n 1 ls .env", "xargs -rn1 grep -c x .env", "xargs -I FILE cp FILE .env"]) {
+  pass("#5331 options, rien n'est affiche : " + command, "Bash", { command });
+}
 // Les 13 chaines : la chaine tient le verbe, le shell ne lit rien (temoin du
 // 30/12, PowerShell 5.1 et 7 : rien n'est affiche, la sentinelle est
 // absente). Elles etaient refusees a tort (point 3 de la decision).
