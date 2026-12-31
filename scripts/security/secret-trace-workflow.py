@@ -19,9 +19,13 @@ Ce que fait cet organe - il ne fait PAS ce que fait `redact-local-traces.py` :
 3. **caviardage delegue** : sur les traces locales, l'ecriture est confiee a
    `scripts/security/redact-local-traces.py` (deja eprouve : ecriture atomique,
    manifeste, refus des fichiers suivis et des sources de cles vivantes). Aucune
-   reimplementation du caviardage ici ;
+   reimplementation du caviardage ici. Ce qui a ete ecrit se lit dans le
+   manifeste du delegue, jamais dans son seul code de sortie : un delegue sorti en
+   erreur a pu ecrire avant d'echouer, et un fichier dont le manifeste n'etablit
+   rien est mesure par cet organe (#6011) ;
 4. **verification** : apres geste, on recompte avec la MEME recherche ; le compte doit
-   tomber a zero ;
+   tomber a zero. Mesurer, c'est lire : un fichier delegue que cette passe n'a pas
+   lu (disparu, illisible) n'est pas verifie — code 5, il est nomme (`not_reread`) ;
 5. **rapport** : ce qui a ete trouve, ce qui a ete fait, ce qui n'a pas ete mesure,
    ce qui reste a la main du proprietaire, avec le geste exact a executer.
 
@@ -41,6 +45,8 @@ Comment une occurrence est reconnue (depuis la revue du 28/12, PR #5909) :
   l'environnement ; deux candidats distincts de meme empreinte = refus, raison affichee ;
 * **gros fichiers** : lus par blocs avec chevauchement (aucune taille n'est sautee) ;
   le delegue a sa propre borne (64 Mo) - `--max-size-mb` lui en transmet une autre ;
+  au-dela de son seuil de flux (64 Mo) il lit, ecrit et relit un fichier par blocs,
+  sans en tenir le contenu en memoire (#6011) ;
 * **fichier a octet NUL** : compte et marque, exclu de la delegation (le delegue le
   refuserait) - « compte, non reecrit », et la verification le voit encore ;
 * **UTF-16 avec BOM** : les octets bas sont balayes, les octets hauts verifies nuls ;
@@ -77,7 +83,7 @@ Codes de sortie :
 | `3` | occurrences trouvees sur une surface possedee, rien n'a ete ecrit |
 | `4` | occurrences dans une surface qu'on ne possede pas : decision du proprietaire requise |
 | `5` | `--apply` demande, geste delegue en echec ou verification en echec : la sauvegarde du caviardage doit etre restituee |
-| `6` | occurrences caviardees et verifiees sur les traces locales |
+| `6` | occurrences caviardees et verifiees sur les traces locales (relues par le delegue, ou par cet organe quand le delegue n'a pas pu) |
 
 Precedence quand plusieurs s'appliquent : `5` > `4` > `3` > `6` > `2` > `0`.
 
@@ -106,7 +112,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
@@ -320,8 +326,9 @@ def iter_files(root, suffixes):
 
 # --------------------------------------------------------------------------- surfaces
 def _new_result(name, owned, root):
+    # `read` : les fichiers LUS — de quoi dire, apres un geste, lequel ne l'a pas ete.
     return {"surface": name, "owned": owned, "root": str(root),
-            "hits": [], "scanned": 0, "unmeasured": []}
+            "hits": [], "scanned": 0, "unmeasured": [], "read": []}
 
 
 def _unmeasured(result, item, reason):
@@ -340,6 +347,7 @@ def _scan_tree(result, root, suffixes, target, shapes, block_bytes):
             _unmeasured(result, path, "illisible : %s" % (exc.strerror or exc.__class__.__name__))
             continue
         result["scanned"] += 1
+        result["read"].append(str(path))
         if count:
             result["hits"].append({"path": str(path), "count": count})
 
@@ -495,6 +503,35 @@ def delegate_redaction(paths, value, manifest_path, max_size_mb=None, backup_dir
     proc = subprocess.run(cmd, env=env, capture_output=True, text=True,
                           encoding="utf-8", errors="replace")
     return proc.returncode, proc.stdout, proc.stderr
+
+
+def manifest_facts(manifest_path, expected=()):
+    """Ce que le manifeste etablit du geste, fichier par fichier, pour les chemins
+    delegues (`expected`).
+
+    Le code de sortie du delegue ne dit pas tout : un delegue qui a ecrit puis
+    n'a pas pu se relire sort en erreur, et dire « rien ecrit » serait faux
+    (#6011). C'est le manifeste qui fait foi — lui seul sait ce qui a ete
+    reecrit. Rien n'est etabli pour un fichier dont le manifeste ne porte pas la
+    reponse (`undetermined`) : manifeste absent, geste interrompu, ou d'une
+    autre version. Un tel fichier n'est JAMAIS lu « rien ecrit » — il est a
+    mesurer par celui qui appelle."""
+    try:
+        data = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+        files = [f for f in data.get("files") or [] if isinstance(f, dict)]
+    except (OSError, ValueError, AttributeError):
+        files = []
+    entries = {str(f.get("path")): f for f in files}
+    facts = {"written": False, "written_unverified": [], "undetermined": []}
+    for path in expected:
+        entry = entries.get(str(path))
+        if entry is None or entry.get("written") is None:
+            facts["undetermined"].append(str(path))
+        elif entry["written"]:
+            facts["written"] = True
+            if not entry.get("verified"):
+                facts["written_unverified"].append(str(path))
+    return facts
 
 
 # --------------------------------------------------------------------------- rapport
@@ -702,7 +739,8 @@ def main(argv=None):
                 apply_failed = True
                 apply_info = {"requested": True, "delegated_exit": None, "manifest": None,
                               "written": False, "verified": False, "remaining": traces["hits"],
-                              "output": [], "value_source": value_source, "not_rewritten": not_rewritten}
+                              "output": [], "value_source": value_source, "not_rewritten": not_rewritten,
+                              "written_unverified": [], "undetermined": [], "not_reread": []}
             else:
                 if value is None:
                     try:
@@ -720,7 +758,8 @@ def main(argv=None):
                     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
                     manifest = Path(args.manifest) if args.manifest else (
                         Path(os.environ.get("TEMP", ".")) / ("secret-trace-workflow-%s.json" % stamp))
-                    code, out, err = delegate_redaction([hit["path"] for hit in todo], value, manifest,
+                    delegated = [hit["path"] for hit in todo]
+                    code, out, err = delegate_redaction(delegated, value, manifest,
                                                         args.max_size_mb, args.backup_dir)
                     apply_lines.append("-- caviardage delegue : code %d (manifeste : %s)" % (code, manifest))
                     apply_lines.append("-- sauvegarde : %s" % (
@@ -731,13 +770,44 @@ def main(argv=None):
                         masked = scrub_text(line, target, args.shapes)
                         quoted.append(masked)
                         apply_lines.append("   " + masked)
+                    # Ce que le geste a reellement fait : le manifeste d'abord — lui
+                    # seul sait ce qui a ete reecrit — le code de sortie ensuite. Un
+                    # delegue sorti en erreur peut avoir ecrit avant d'echouer ;
+                    # dire « rien ecrit » serait faux (#6011). Un fichier dont le
+                    # manifeste n'etablit rien ne se lit pas « rien ecrit » non
+                    # plus : il est mesure ci-dessous par la recherche de cet organe.
+                    facts = manifest_facts(manifest, delegated)
+                    wrote = bool(code == 0 or facts["written"])
                     apply_info = {"requested": True, "delegated_exit": code, "manifest": str(manifest),
-                                  "written": False, "verified": False, "remaining": [], "output": quoted,
-                                  "value_source": value_source, "not_rewritten": not_rewritten}
-                    if code == 0:
-                        written = True
-                        apply_info["written"] = True
+                                  "written": wrote, "verified": False, "remaining": [], "output": quoted,
+                                  "value_source": value_source, "not_rewritten": not_rewritten,
+                                  "written_unverified": facts["written_unverified"],
+                                  "undetermined": facts["undetermined"], "not_reread": []}
+                    if facts["written_unverified"]:
+                        apply_lines.append(scrub_text(
+                            "-- ECRIT NON VERIFIE PAR LE DELEGUE : %s — le(s) fichier(s) portent "
+                            "le masque, la relecture du delegue a echoue (code %d)" %
+                            (", ".join(facts["written_unverified"]), code),
+                            target, args.shapes))
+                    if facts["undetermined"]:
+                        apply_lines.append(scrub_text(
+                            "-- ETAT NON ETABLI PAR LE DELEGUE : %s — ecrits ou non, son manifeste "
+                            "ne le dit pas (code %d) ; mesure par cet organe ci-dessous" %
+                            (", ".join(facts["undetermined"]), code),
+                            target, args.shapes))
+                    if wrote or facts["undetermined"]:
                         after = surface_traces(args, target)
+                        # Mesurer, c'est lire : un fichier delegue que cette passe n'a
+                        # pas lu (disparu, illisible) n'est pas verifie. « Aucune
+                        # occurrence » ne se dit que de ce qui a ete lu.
+                        read = set(after["read"])
+                        blind = [path for path in delegated if path not in read]
+                        if blind:
+                            apply_info["not_reread"] = blind
+                            apply_lines.append(scrub_text(
+                                "-- VERIFICATION INCOMPLETE : %d fichier(s) delegue(s) n'ont pas pu "
+                                "etre relus par cet organe apres le geste (disparus ou illisibles) : %s"
+                                % (len(blind), ", ".join(blind)), target, args.shapes))
                         if after["hits"]:
                             apply_failed = True
                             apply_info["remaining"] = after["hits"]
@@ -746,7 +816,13 @@ def main(argv=None):
                                       if still_nul else "")
                             apply_lines.append("-- VERIFICATION : %d fichier(s) portent encore le "
                                                "secret%s" % (len(after["hits"]), suffix))
+                        elif blind:
+                            apply_failed = True
                         else:
+                            # etabli par la mesure : la valeur etait la avant le geste,
+                            # elle n'y est plus apres — les fichiers ont ete reecrits.
+                            written = True
+                            apply_info["written"] = True
                             apply_info["verified"] = True
                             apply_lines.append("-- verification : plus aucune occurrence dans les traces "
                                                "locales (valeur et formes, meme recherche)")

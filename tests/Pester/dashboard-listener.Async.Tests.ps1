@@ -80,6 +80,33 @@ Describe 'Nonblocking wake completion (production functions)' {
         }
     }
 
+    It 'launches one executable when two PATH entries share its name' {
+        $dir1 = Join-Path $TestDrive 'host-one'
+        $dir2 = Join-Path $TestDrive 'host-two'
+        New-Item -ItemType Directory -Path $dir1, $dir2 | Out-Null
+        $worker = Join-Path $TestDrive 'duplicate-host-worker.ps1'
+        [System.IO.File]::WriteAllText($worker, 'exit 7')
+        $hostPath = (Get-Process -Id $PID).Path
+        $wrapper = "@`"$hostPath`" %*`r`n"
+        [System.IO.File]::WriteAllText((Join-Path $dir1 'wake-test-host.cmd'), $wrapper)
+        [System.IO.File]::WriteAllText((Join-Path $dir2 'wake-test-host.cmd'), $wrapper)
+        $oldPath = $env:PATH
+        $env:PATH = "$dir1;$dir2;$oldPath"
+        try {
+            @(Get-Command wake-test-host.cmd -CommandType Application).Count | Should -Be 2
+            $job = Start-WakeWorker 'wake-test-host.cmd' $worker @()
+            try {
+                $job | Wait-Job -Timeout 30 | Out-Null
+                $markers = @(Receive-Job $job -ErrorAction SilentlyContinue | Where-Object { $null -ne $_.PSObject.Properties['WakeWorkerExitCode'] })
+                $markers.Count | Should -Be 1
+                $markers[0].WakeWorkerExitCode | Should -Be 7
+            } finally {
+                if ($job.State -eq 'Running') { Stop-Job $job }
+                Remove-Job $job -Force
+            }
+        } finally { $env:PATH = $oldPath }
+    }
+
     It 'does not acknowledge a completed wrapper without an exit marker' {
         $job = Start-Job { 'no child result' }
         $job | Wait-Job -Timeout 20 | Out-Null

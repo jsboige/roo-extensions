@@ -60,7 +60,7 @@ Ce répertoire centralise tous les scripts PowerShell et JavaScript utilisés po
 
 | Répertoire | Scripts | Description |
 |------------|---------|-------------|
-| `security/` | 1 | Caviardage en place des traces locales #5156, #5917 (`redact-local-traces.py` : dry-run par défaut, `--rehearse` = essai à blanc sur copies, `-Apply` = masque fixe + manifeste, `--backup-dir` = sauvegarde vérifiée avant la première écriture + retablissement ; ni suppression ni chiffrement — [détail](../docs/harness/reference/redact-local-traces.md)) |
+| `security/` | 2 | Caviardage en place des traces locales #5156, #5917, #6011 (`redact-local-traces.py` : dry-run par défaut, `--rehearse` = essai à blanc sur copies, `-Apply` = masque fixe + manifeste, `--backup-dir` = sauvegarde vérifiée avant la première écriture + retablissement, chemin en flux au-delà de 64 Mo = mémoire bornée quel que soit le fichier ; ni suppression ni chiffrement — [détail](../docs/harness/reference/redact-local-traces.md)) et retrait d'un secret des surfaces qui le portent (`secret-trace-workflow.py` : inventaire, délégation, vérification — [détail](../docs/harness/reference/secret-trace-workflow.md)) |
 
 ### Claude Code & Agents
 

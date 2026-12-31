@@ -1,9 +1,13 @@
 # Workflow de retrait d'un secret des traces
 
-**Version :** 1.3.0
+**Version :** 1.4.0
 **Origine :** 28/12/2026 — lane `myia-ai-01:LivresAgités` ; le jeton MCP actif est
 apparu en clair dans la sortie d'une commande de session (listage des routes REST
 `/mcp`). Organe : `scripts/security/secret-trace-workflow.py`.
+**1.4.0 :** 31/12/2026 — #6011 : le geste délégué peut avoir **écrit sans avoir pu relire**
+(le délégué répond `6`, `written-unverified`) ; l'organe lit alors le **manifeste
+d'abord** et ne dit « vérifié » que de ce qu'il a lui-même relu — un fichier délégué
+disparu ou illisible sort `not_reread`, et le code de sortie est `5`, pas `6`.
 **1.3.0 :** 30/12/2026 — #5917, objection de `myia-po-2023` : `--apply` ne transmettait
 aucune sauvegarde, alors que le délégué sait la faire et que l'issue l'exige ; d'où `--backup-dir`.
 **1.2.0 :** 30/12/2026 — #5917, les trois trous mesurés sur la flotte : `--apply` par
@@ -107,6 +111,15 @@ ce code serait une divergence de plus.
   `0` ;
 - **racine du miroir** : `--shared-path`, sinon `ROOSYNC_SHARED_PATH` ; aucun chemin par
   défaut deviné, et une racine absente est non mesurée ;
+- **le manifeste d'abord** : après un geste délégué, l'organe lit le **manifeste** du
+  délégué avant de conclure. `written` dit ce que le délégué a écrit, `verified` dit ce
+  qu'il a pu relire ; un fichier écrit et non relu sort `written-unverified` (le
+  delegate a écrit `6`), un fichier dont l'état n'est pas établi sort `undetermined`.
+  **« aucune occurrence » n'est dit que de ce que l'organe a lui-même relu** : un
+  fichier délégué que sa passe de vérification n'a pas pu relire (disparu, illisible)
+  sort `not_reread`, et le code de sortie est `5` — pas `6`. En JSON, sous `apply` :
+  `written`, `verified`, `written_unverified`, `undetermined`, `not_reread`,
+  `remaining`, `not_rewritten` ;
 - **`--json`** : un seul document sur la sortie standard, y compris avec `--apply` ;
 - le compte d'occurrences par formes est **fusionné** : deux formes peuvent matcher la
   même valeur au même endroit (un jeton hexadécimal est aussi un mot alphanumérique) ;
@@ -121,8 +134,8 @@ ce code serait une divergence de plus.
 | `2` | rien trouvé dans ce qui a été lu, mais au moins un élément n'a pas été mesuré (nommé) |
 | `3` | occurrences trouvées sur une surface possédée, rien n'a été écrit (relevé) |
 | `4` | occurrences dans une surface qu'on ne possède pas : décision du propriétaire requise |
-| `5` | `--apply` demandé : geste délégué en échec, ou vérification en échec — la sauvegarde du caviardage doit être restituée |
-| `6` | occurrences caviardées et vérifiées sur les traces locales |
+| `5` | `--apply` demandé : geste délégué en échec, ou vérification incomplète — un fichier délégué n'a pas pu être relu (`not_reread`), ou une occurrence reste. La sauvegarde du caviardage doit être restituée |
+| `6` | occurrences caviardées et vérifiées sur les traces locales (le délégué a pu écrire sans relire : `written_unverified` nomme alors les fichiers concernés) |
 
 Quand plusieurs s'appliquent : `5` > `4` > `3` > `6` > `2` > `0`.
 
@@ -163,8 +176,10 @@ python scripts/security/secret-trace-workflow.py --sha256-prefix <16 hex> --surf
 ```
 
 **La sauvegarde porte la valeur** : la détruire dès que le recomptage lit 0. Un fichier de
-N Mo est lu entier, plusieurs fois : garder environ 4 × N Mo de mémoire libre, et N Mo de
-disque pour la sauvegarde. Ne jamais lancer le geste sur la transcription d'une session ouverte.
+N Mo est lu par blocs (8 Mio pour l'inventaire, 1 Mio pour le chemin en flux du délégué) :
+la mémoire tient à un bloc, pas à N. Sur le disque, compter N Mo pour la sauvegarde et
+N Mo pour le temporaire de réécriture, dans le dossier du fichier. Ne jamais lancer le
+geste sur la transcription d'une session ouverte.
 
 Surfaces sélectionnables : `--surface traces|mirror|archives|index|dm`. Autres options :
 `--shape`, `--claude-root`, `--shared-path`, `--archives-dir`, `--dm-dir`,
@@ -173,7 +188,9 @@ Surfaces sélectionnables : `--surface traces|mirror|archives|index|dm`. Autres 
 `--apply` passe au délégué la liste des fichiers porteurs, sauf ceux à octet NUL. Le
 délégué garde ses propres refus (fichier suivi par git, source de clés vivante, lien,
 trop gros pour lui — d'où `--max-size-mb`) : un fichier refusé reste porteur, la
-vérification le voit et le code est `5`.
+vérification le voit et le code est `5`. Au-delà de 64 Mo, le délégué prend son **chemin
+en flux** : le fichier n'est jamais tenu en mémoire, et le geste est atomique (fichier
+temporaire à côté, puis remplacement).
 
 ## 5. Ce qui n'est pas mesuré, et le geste
 
@@ -198,11 +215,15 @@ exposé — décision rotation-vs-risque-accepté à l'ayant-cause et au mainten
 
 ## 7. Tests
 
-`scripts/testing/python/test_secret_trace_workflow.py` — stdlib `unittest`, corpus
-jetables, valeurs synthétiques ; le vrai script est lancé en sous-processus. Joué en CI
-par `python3 -m unittest discover -s scripts/testing/python` (job `scheduling-harness`).
-Chaque cas de la revue du 28/12 y est rejoué : valeur hors des formes plantée trois
-fois, gros fichier lu par blocs, racine du miroir absente, surfaces non mesurées.
+`scripts/testing/python/test_secret_trace_workflow.py` — **29 cas**, stdlib `unittest`,
+corps jetables, valeurs synthétiques ; le vrai script est lancé en sous-processus. Joué
+en CI par `python3 -m unittest discover -s scripts/testing/python` (job
+`scheduling-harness`). Chaque cas de la revue du 28/12 y est rejoué : valeur hors des
+formes plantée trois fois, gros fichier lu par blocs, racine du miroir absente,
+surfaces non mesurées. Les cas de #6011 (31/12/2026) rejouent le **vrai** délégué :
+un délégué qui a écrit sans pouvoir relire (`6`), un délégué interrompu, un fichier
+délégué que l'organe ne peut pas relire (`not_reread`, code `5`). Les 8 cas nouveaux
+échouent sur la tête précédente `7292de16` (mesuré) ; les 21 cas antérieurs y passent.
 
 ---
 

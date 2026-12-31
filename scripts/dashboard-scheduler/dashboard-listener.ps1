@@ -1324,7 +1324,7 @@ function Start-WakeWorker {
         $ErrorActionPreference = 'Stop'
         # Resolve before invocation: failure here proves no child was started.
         try {
-            $hostCommand = Get-Command $HostExecutable -CommandType Application -ErrorAction Stop
+            $hostCommand = Get-Command $HostExecutable -CommandType Application -ErrorAction Stop | Select-Object -First 1
             if (-not (Test-Path -LiteralPath $ScriptPath -PathType Leaf)) { throw 'Worker script missing' }
         } catch {
             [pscustomobject]@{ WakeWorkerExitCode = -2 }

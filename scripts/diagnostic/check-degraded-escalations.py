@@ -6235,6 +6235,10 @@ def run_cli(argv=None):
     donc l'aide etait derriere le verrou — un appelant qui sondait l'organe
     par `--help` lisait 4 (busy, rien mesure) au lieu de 0 (l'organe repond).
     """
+    # The stored-pass and lock paths can print before main() configures streams.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     argv = list(sys.argv[1:] if argv is None else argv)
     peek = _peek_lock_args(argv)
     if (peek.selftest or peek.dashboard_file or peek.no_lock

@@ -15,6 +15,12 @@ Plus : forme echappee JSON, UTF-16 avec BOM, empreinte complete comparee en enti
 `--json` en un seul document (y compris avec `--apply`), sortie du delegue masquee,
 verification apres `--apply` par la meme recherche.
 
+#6011 (31/12/2026) : ce qui a ete ecrit se lit dans le MANIFESTE du delegue, jamais
+dans son seul code de sortie - un delegue qui a reecrit avant d'echouer, qui a ecrit
+sans pouvoir relire ou qui meurt sans manifeste n'est pas rapporte « rien ecrit » ;
+ce qu'il n'etablit pas, cet organe le mesure, et un fichier qu'il n'a pas pu relire
+n'est pas declare verifie.
+
 Stdlib `unittest` seulement, sans reseau : `unittest discover -s
 scripts/testing/python` tourne en CI sur ubuntu. Toutes les valeurs sont
 SYNTHETIQUES : des mots joints par des tirets (trop courts pour la forme « alnum »,
@@ -72,6 +78,83 @@ ARGV_DELEGATE = (
     "import json, os, sys\n"
     "with open(os.environ['FAKE_DELEGATE_RECORD'], 'w') as handle:\n"
     "    handle.write(json.dumps(sys.argv[1:]))\n"
+    "sys.exit(0)\n"
+)
+
+# Delegue qui ecrit puis rend un code d'erreur ; son manifeste dit ce qui a ete
+# reecrit — c'est lui qui fait foi. `partial` : le premier fichier est reecrit et
+# relu, les autres refuses (code 5). `unverified` : tout reecrit, aucune relecture
+# possible (code 6). `crashed`, `crashed-first` : le processus meurt avant d'avoir
+# ecrit son manifeste (code 4, aucun manifeste).
+STATE_DELEGATE = (
+    "import json, os, sys\n"
+    "value = os.environ[sys.argv[sys.argv.index('--from-env') + 1]]\n"
+    "manifest = sys.argv[sys.argv.index('--manifest') + 1]\n"
+    "mode = os.environ.get('FAKE_DELEGATE_MODE')\n"
+    "targets = sorted(a for a in sys.argv[1:] if os.path.isfile(a) and a != manifest)\n"
+    "rewritten = [name for name in targets if mode in ('unverified', 'crashed')\n"
+    "             or name == targets[0]]\n"
+    "for name in rewritten:\n"
+    "    with open(name, 'rb') as handle:\n"
+    "        data = handle.read()\n"
+    "    with open(name, 'wb') as handle:\n"
+    "        handle.write(data.replace(value.encode('utf-8'), b'[REDACTED:X]'))\n"
+    "if mode.startswith('crashed'):\n"
+    "    os._exit(4)\n"
+    "files = [{'path': name, 'written': name in rewritten,\n"
+    "          'verified': name in rewritten and mode != 'unverified',\n"
+    "          'status': ('written-unverified' if mode == 'unverified' else 'redacted')\n"
+    "                    if name in rewritten else 'refused'}\n"
+    "         for name in targets]\n"
+    "with open(manifest, 'w') as handle:\n"
+    "    handle.write(json.dumps({'files': files}))\n"
+    "sys.exit(6 if mode == 'unverified' else 5)\n"
+)
+
+# Les VRAIS defauts de #6011, joues par le VRAI delegue en sous-processus ; seul le
+# seuil du flux est abaisse (les fichiers de test sont petits). `BROKEN_REREAD` :
+# chemin par flux, relecture impossible (MemoryError) — ecrit, non verifie, code 6.
+# `CRASHING` : exception inattendue dans l'arbre au deuxieme fichier — code 4, le
+# manifeste dit le premier reecrit et les autres non etablis.
+_SHIM_HEAD = (
+    "import importlib.util, os, sys\n"
+    "spec = importlib.util.spec_from_file_location('rlt', os.environ['REAL_DELEGATE'])\n"
+    "module = importlib.util.module_from_spec(spec)\n"
+    "spec.loader.exec_module(module)\n"
+    "module.STREAM_DEFAULT_MB = 0.000001\n"
+)
+BROKEN_REREAD_DELEGATE = _SHIM_HEAD + (
+    "def cannot_reread(*args, **kwargs):\n"
+    "    raise MemoryError\n"
+    "module._verify_stream = cannot_reread\n"
+    "sys.exit(module.main())\n"
+)
+CRASHING_DELEGATE = _SHIM_HEAD + (
+    "commit = module.commit_file\n"
+    "seen = []\n"
+    "def crashing(entry, plan, backup_dir=None):\n"
+    "    seen.append(entry['path'])\n"
+    "    if len(seen) == 2:\n"
+    "        raise RuntimeError('panne')\n"
+    "    return commit(entry, plan, backup_dir)\n"
+    "module.commit_file = crashing\n"
+    "sys.exit(module.main())\n"
+)
+
+# Delegue qui sort en 0 : `gone*` est efface, tout autre fichier est reecrit. Le
+# fichier disparu n'a pas pu etre relu par la passe de verification de l'organe.
+VANISHING_DELEGATE = (
+    "import os, sys\n"
+    "value = os.environ[sys.argv[sys.argv.index('--from-env') + 1]]\n"
+    "for name in sys.argv[1:]:\n"
+    "    if os.path.isfile(name):\n"
+    "        if os.path.basename(name).startswith('gone'):\n"
+    "            os.unlink(name)\n"
+    "        else:\n"
+    "            with open(name, 'rb') as handle:\n"
+    "                data = handle.read()\n"
+    "            with open(name, 'wb') as handle:\n"
+    "                handle.write(data.replace(value.encode('utf-8'), b'[REDACTED]'))\n"
     "sys.exit(0)\n"
 )
 
@@ -538,6 +621,277 @@ class WorkflowTestCase(unittest.TestCase):
         self.assertNotIn(HEXISH.encode("utf-8"), wanted.read_bytes())
         self.assertEqual(other.read_bytes(), before)
 
+    # -- le manifeste dit ce qui a ete reecrit (#6011) -----------------------------------
+
+    def apply_with(self, delegate, env_extra, value, *argv):
+        """`--apply` par un delegue donne, `module.main` en processus : (code, texte).
+        Le vrai delegue passe par `REAL_DELEGATE` a ceux de ces tests qui le
+        chargent pour y jouer un defaut."""
+        module = _load()
+        real = module.DELEGATE
+        buffer = io.StringIO()
+        with mock.patch.object(module, "DELEGATE", delegate), \
+                mock.patch.dict(os.environ, {**GIT_ENV, **env_extra, "REAL_DELEGATE": str(real)},
+                                clear=False):
+            with contextlib.redirect_stdout(buffer):
+                code = module.main(argv)
+        return code, buffer.getvalue()
+
+    def apply_json_with(self, delegate, env_extra, value, paths):
+        """Idem en `--json` : (code, document)."""
+        code, out = self.apply_with(
+            delegate, env_extra, value, "--secret-file", str(self.secret_file(value)), "--surface",
+            "traces", "--claude-root", str(self.traces), "--apply", "--json",
+            "--manifest", str(self.tmp / "manifest.json"))
+        doc = json.loads(out)
+        self.assertEqual(doc["exit_code"], code)
+        self.assertEqual([hit["path"] for hit in doc["surfaces"][0]["hits"]], sorted(map(str, paths)))
+        return code, doc
+
+    def apply_text_with(self, delegate, env_extra, value):
+        """Idem en texte : (code, texte)."""
+        return self.apply_with(
+            delegate, env_extra, value, "--secret-file", str(self.secret_file(value)), "--surface",
+            "traces", "--claude-root", str(self.traces), "--apply",
+            "--manifest", str(self.tmp / "manifest.json"))
+
+    def test_manifest_facts_reads_what_was_rewritten(self):
+        """`manifest_facts` : ce qui est etabli, fichier par fichier — ecrit, ecrit
+        sans relecture possible. Absent, vide, illisible, d'une autre version,
+        geste interrompu : RIEN n'est etabli pour le fichier (`undetermined`), qui
+        ne se lit jamais « rien ecrit »."""
+        module = _load()
+        a, b, c, d = "a.txt", "b.txt", "c.txt", "d.txt"
+        nothing_known = {"written": False, "written_unverified": [], "undetermined": [a, b]}
+        self.assertEqual(module.manifest_facts(self.tmp / "absent.json", [a, b]), nothing_known)
+        self.assertEqual(module.manifest_facts(self.write(self.tmp / "empty.json", ""), [a, b]),
+                         nothing_known)
+        self.assertEqual(
+            module.manifest_facts(self.write(self.tmp / "broken.json", "{ pas du json"), [a, b]),
+            nothing_known)
+        self.assertEqual(module.manifest_facts(self.write(self.tmp / "list.json", "[]"), [a]),
+                         {"written": False, "written_unverified": [], "undetermined": [a]})
+        manifest = self.tmp / "manifest.json"
+        # un manifeste d'une autre version : pas de `written` — rien n'est etabli
+        self.write(manifest, json.dumps({"files": [{"path": a, "status": "refused"}]}))
+        self.assertEqual(module.manifest_facts(manifest, [a, b]), nothing_known)
+        # geste interrompu : `written` null — ecrit ou non, non etabli
+        self.write(manifest, json.dumps({"files": [
+            {"path": a, "written": None, "verified": False, "status": "interrupted"}]}))
+        self.assertEqual(module.manifest_facts(manifest, [a, b]), nothing_known)
+        # ce qui est etabli : ecrit et relu, ecrit sans relecture, pas ecrit ; hors
+        # des fichiers delegues, une entree ne compte pas
+        self.write(manifest, json.dumps({"files": [
+            {"path": a, "written": True, "verified": True, "status": "redacted"},
+            {"path": b, "written": True, "verified": False, "status": "written-unverified"},
+            {"path": c, "written": False, "verified": False, "status": "refused"},
+            {"path": "ailleurs.txt", "written": True, "verified": True, "status": "redacted"},
+        ], "interrupted": "MemoryError"}))
+        self.assertEqual(module.manifest_facts(manifest, [a, b, c, d]), {
+            "written": True, "written_unverified": [b], "undetermined": [d]})
+        self.assertEqual(module.manifest_facts(manifest, [c]), {
+            "written": False, "written_unverified": [], "undetermined": []})
+
+    def test_a_delegate_that_rewrote_before_failing_is_not_reported_as_written_nothing(self):
+        """#6011 : le delegue a reecrit un fichier, puis a echoue (l'autre refuse,
+        code 5). Dire « rien ecrit » serait faux — avant, l'organe ne lisait que
+        le code de sortie. Le manifeste fait foi ; la verification par la meme
+        recherche voit le fichier qui porte encore le secret ; code 5."""
+        fake = self.write(self.tmp / "state_delegate.py", STATE_DELEGATE)
+        env = {"FAKE_DELEGATE_MODE": "partial"}
+        paths = [self.write(self.traces / "a.txt", "valeur=%s\n" % ODD),
+                 self.write(self.traces / "b.txt", "valeur=%s\n" % ODD)]
+        code, doc = self.apply_json_with(fake, env, ODD, paths)
+        self.assertEqual(code, 5, doc)
+        self.assertEqual(doc["apply"]["delegated_exit"], 5)
+        self.assertTrue(doc["apply"]["written"])
+        self.assertFalse(doc["apply"]["verified"])
+        self.assertEqual(doc["apply"]["written_unverified"], [])
+        self.assertEqual(doc["apply"]["undetermined"], [])
+        self.assertEqual([hit["path"] for hit in doc["apply"]["remaining"]], [str(paths[1])])
+        self.assertEqual([hit["count"] for hit in doc["apply"]["remaining"]], [1])
+        self.assertNotIn(ODD, json.dumps(doc))
+        self.assertNotIn(ODD.encode("utf-8"), paths[0].read_bytes())
+        self.assertIn(ODD.encode("utf-8"), paths[1].read_bytes())     # refuse : intact
+
+        for path in paths:
+            self.write(path, "valeur=%s\n" % ODD)
+        code, out = self.apply_text_with(fake, env, ODD)
+        self.assertEqual(code, 5, out)
+        self.assertIn("-- VERIFICATION : 1 fichier(s) portent encore le secret", out)
+        self.assertNotIn(ODD, out)
+
+    def test_what_the_delegate_wrote_without_re_reading_is_verified_by_this_organ(self):
+        """#6011, le defaut original : le delegue a tout reecrit et n'a pu rien
+        relire (MemoryError ; code 6, manifeste « ecrit, non verifie »). L'organe
+        ne dit ni « rien ecrit » ni « verifie par le delegue » : il nomme ce que
+        le delegue n'a pas relu, verifie par SA recherche, et rend 6."""
+        fake = self.write(self.tmp / "state_delegate.py", STATE_DELEGATE)
+        env = {"FAKE_DELEGATE_MODE": "unverified"}
+        paths = [self.write(self.traces / "a.txt", "valeur=%s\n" % ODD),
+                 self.write(self.traces / "b.txt", "valeur=%s\n" % ODD)]
+        named = ", ".join(str(path) for path in paths)
+        code, doc = self.apply_json_with(fake, env, ODD, paths)
+        self.assertEqual(code, 6, doc)
+        self.assertEqual(doc["apply"]["delegated_exit"], 6)
+        self.assertTrue(doc["apply"]["written"])
+        self.assertTrue(doc["apply"]["verified"])
+        self.assertEqual(doc["apply"]["written_unverified"], sorted(str(path) for path in paths))
+        self.assertEqual(doc["apply"]["undetermined"], [])
+        self.assertEqual(doc["apply"]["remaining"], [])
+        self.assertNotIn(ODD, json.dumps(doc))
+        for path in paths:
+            self.assertEqual(path.read_bytes(), b"valeur=[REDACTED:X]\n")
+
+        for path in paths:
+            self.write(path, "valeur=%s\n" % ODD)
+        code, out = self.apply_text_with(fake, env, ODD)
+        self.assertEqual(code, 6, out)
+        self.assertIn("-- ECRIT NON VERIFIE PAR LE DELEGUE : %s" % named, out)
+        self.assertIn("-- verification : plus aucune occurrence dans les traces locales", out)
+        self.assertNotIn(ODD, out)
+
+    def test_a_value_left_behind_by_an_unverified_delegate_is_seen(self):
+        """Meme delegue, mais la trace porte la valeur sous sa forme echappee
+        JSON : il croit avoir ecrit, elle est encore la. La recherche de cet
+        organe la voit — code 5, jamais 6."""
+        fake = self.write(self.tmp / "state_delegate.py", STATE_DELEGATE)
+        env = {"FAKE_DELEGATE_MODE": "unverified"}
+        before = json.dumps({"out": TRICKY}) + "\n"
+        path = self.write(self.traces / "t.jsonl", before)
+        code, doc = self.apply_json_with(fake, env, TRICKY, [path])
+        self.assertEqual(code, 5, doc)
+        self.assertTrue(doc["apply"]["written"])
+        self.assertFalse(doc["apply"]["verified"])
+        self.assertEqual([hit["path"] for hit in doc["apply"]["remaining"]], [str(path)])
+        self.assertEqual(path.read_text(encoding="utf-8"), before)
+        self.assertNotIn(TRICKY, json.dumps(doc))
+        code, out = self.apply_text_with(fake, env, TRICKY)
+        self.assertEqual(code, 5, out)
+        self.assertIn("-- ECRIT NON VERIFIE PAR LE DELEGUE : %s" % path, out)
+        self.assertIn("-- VERIFICATION : 1 fichier(s) portent encore le secret", out)
+        self.assertNotIn(TRICKY, out)
+
+    def test_a_delegate_that_died_establishes_nothing_this_organ_measures(self):
+        """Le delegue meurt avant d'avoir ecrit son manifeste (code 4). Rien n'est
+        etabli : l'organe ne conclut pas « rien ecrit » (avant : code 5 sur des
+        fichiers deja reecrits) — il mesure. Tout reecrit : code 6. Un seul des
+        deux reecrit : celui qui porte encore la valeur est nomme, code 5."""
+        fake = self.write(self.tmp / "state_delegate.py", STATE_DELEGATE)
+        paths = [self.write(self.traces / "a.txt", "valeur=%s\n" % ODD),
+                 self.write(self.traces / "b.txt", "valeur=%s\n" % ODD)]
+        named = ", ".join(str(path) for path in paths)
+        code, doc = self.apply_json_with(fake, {"FAKE_DELEGATE_MODE": "crashed"}, ODD, paths)
+        self.assertEqual(code, 6, doc)
+        self.assertEqual(doc["apply"]["delegated_exit"], 4)
+        self.assertTrue(doc["apply"]["written"])        # etabli par la mesure, pas par le delegue
+        self.assertTrue(doc["apply"]["verified"])
+        self.assertEqual(doc["apply"]["undetermined"], sorted(str(path) for path in paths))
+        self.assertEqual(doc["apply"]["written_unverified"], [])
+        self.assertEqual(doc["apply"]["remaining"], [])
+        self.assertFalse((self.tmp / "manifest.json").exists())
+        for path in paths:
+            self.assertEqual(path.read_bytes(), b"valeur=[REDACTED:X]\n")
+
+        for path in paths:
+            self.write(path, "valeur=%s\n" % ODD)
+        env = {"FAKE_DELEGATE_MODE": "crashed-first"}
+        code, doc = self.apply_json_with(fake, env, ODD, paths)
+        self.assertEqual(code, 5, doc)
+        self.assertFalse(doc["apply"]["written"])
+        self.assertEqual(doc["apply"]["undetermined"], sorted(str(path) for path in paths))
+        self.assertEqual([hit["path"] for hit in doc["apply"]["remaining"]], [str(paths[1])])
+        self.write(paths[0], "valeur=%s\n" % ODD)
+        code, out = self.apply_text_with(fake, env, ODD)
+        self.assertEqual(code, 5, out)
+        self.assertIn("-- ETAT NON ETABLI PAR LE DELEGUE : %s" % named, out)
+        self.assertIn("-- VERIFICATION : 1 fichier(s) portent encore le secret", out)
+        self.assertNotIn(ODD, out)
+
+    def test_the_real_delegate_wrote_on_the_stream_path_and_could_not_re_read(self):
+        """Le defaut de #6011 joue pour de vrai : le VRAI delegue, par le chemin
+        par flux, reecrit deux transcripts puis ne peut pas se relire — code 6,
+        manifeste « ecrit, non verifie ». Avant, l'organe lisait le code du
+        delegue et repondait « rien ecrit » (code 5) sur deux fichiers reecrits."""
+        shim = self.write(self.tmp / "broken_reread_delegate.py", BROKEN_REREAD_DELEGATE)
+        paths = [self.write(self.traces / "a.jsonl", "valeur=%s\n" % ODD),
+                 self.write(self.traces / "sub" / "b.jsonl", json.dumps({"out": ODD}) + "\n")]
+        code, doc = self.apply_json_with(shim, {}, ODD, paths)
+        self.assertEqual(code, 6, doc)
+        self.assertEqual(doc["apply"]["delegated_exit"], 6)
+        self.assertTrue(doc["apply"]["written"])
+        self.assertTrue(doc["apply"]["verified"])
+        self.assertEqual(doc["apply"]["written_unverified"], sorted(str(path) for path in paths))
+        self.assertEqual(doc["apply"]["undetermined"], [])
+        self.assertNotIn(ODD, json.dumps(doc))
+        manifest = json.loads((self.tmp / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["exit_code"], 6)
+        self.assertEqual(sorted((entry["status"], entry["written"], entry["verified"])
+                                for entry in manifest["files"]),
+                         [("written-unverified", True, False)] * 2)
+        for path in paths:
+            self.assertNotIn(ODD.encode("utf-8"), path.read_bytes())
+
+    def test_the_real_delegate_interrupted_names_what_is_established(self):
+        """Exception inattendue dans l'arbre du VRAI delegue au deuxieme fichier :
+        code 4, et son manifeste dit ce qui est etabli — le premier reecrit, les
+        autres non etablis. L'organe le lit : un fichier a ete reecrit (avant :
+        « rien ecrit »), deux portent encore la valeur ; code 5."""
+        shim = self.write(self.tmp / "crashing_delegate.py", CRASHING_DELEGATE)
+        paths = [self.write(self.traces / "a.jsonl", "valeur=%s\n" % ODD),
+                 self.write(self.traces / "b.jsonl", "valeur=%s\n" % ODD),
+                 self.write(self.traces / "c.jsonl", "valeur=%s\n" % ODD)]
+        code, doc = self.apply_json_with(shim, {}, ODD, paths)
+        self.assertEqual(code, 5, doc)
+        self.assertEqual(doc["apply"]["delegated_exit"], 4)
+        self.assertTrue(doc["apply"]["written"])
+        self.assertFalse(doc["apply"]["verified"])
+        manifest = json.loads((self.tmp / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["interrupted"], "RuntimeError")
+        by_status = {}
+        for entry in manifest["files"]:
+            by_status.setdefault(entry["status"], []).append(entry["path"])
+        self.assertEqual(sorted(by_status), ["interrupted", "redacted"])
+        self.assertEqual(len(by_status["redacted"]), 1)
+        untouched = by_status["interrupted"]
+        self.assertEqual(sorted(untouched + by_status["redacted"]), sorted(map(str, paths)))
+        self.assertEqual(doc["apply"]["undetermined"], sorted(untouched))
+        self.assertEqual(doc["apply"]["written_unverified"], [])
+        self.assertEqual([hit["path"] for hit in doc["apply"]["remaining"]], sorted(untouched))
+        self.assertNotIn(ODD.encode("utf-8"), Path(by_status["redacted"][0]).read_bytes())
+        for path in untouched:
+            self.assertIn(ODD.encode("utf-8"), Path(path).read_bytes())
+
+    def test_a_delegated_file_this_organ_could_not_re_read_is_not_declared_verified(self):
+        """Mesurer, c'est lire. Le delegue sort en 0 ; l'un des deux fichiers a
+        disparu : la passe de verification ne l'a pas lu, donc rien n'est etabli
+        de lui. Avant : « plus aucune occurrence », code 6, `verified: true`.
+        Code 5, jamais 6 ; le fichier est nomme (`not_reread`)."""
+        fake = self.write(self.tmp / "vanishing_delegate.py", VANISHING_DELEGATE)
+        gone = self.write(self.traces / "gone.txt", "valeur=%s\n" % ODD)
+        kept = self.write(self.traces / "kept.txt", "valeur=%s\n" % ODD)
+        code, doc = self.apply_json_with(fake, {}, ODD, [gone, kept])
+        self.assertEqual(code, 5, doc)
+        self.assertEqual(doc["apply"]["delegated_exit"], 0)
+        self.assertTrue(doc["apply"]["written"])            # dit par le delegue (code 0)
+        self.assertFalse(doc["apply"]["verified"])
+        self.assertEqual(doc["apply"]["not_reread"], [str(gone)])
+        self.assertEqual(doc["apply"]["remaining"], [])
+        self.assertEqual(doc["apply"]["undetermined"], sorted(map(str, [gone, kept])))
+        self.assertFalse(gone.exists())
+        self.assertEqual(kept.read_bytes(), b"valeur=[REDACTED]\n")
+        self.assertNotIn(ODD, json.dumps(doc))
+
+        named = ", ".join(sorted(map(str, [gone, kept])))
+        gone = self.write(self.traces / "gone.txt", "valeur=%s\n" % ODD)
+        self.write(kept, "valeur=%s\n" % ODD)
+        code, out = self.apply_text_with(fake, {}, ODD)
+        self.assertEqual(code, 5, out)
+        self.assertIn("-- ETAT NON ETABLI PAR LE DELEGUE : %s" % named, out)
+        self.assertIn("-- VERIFICATION INCOMPLETE : 1 fichier(s) delegue(s) n'ont pas pu etre "
+                      "relus par cet organe apres le geste (disparus ou illisibles) : %s" % gone, out)
+        self.assertNotIn("plus aucune occurrence", out)
+        self.assertNotIn(ODD, out)
 
 if __name__ == "__main__":
     unittest.main()
