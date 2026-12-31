@@ -3523,9 +3523,10 @@ l'antislash avant `reg.exe` (qui reçoit `HKCUEnvironment` et échoue). La forme
 - **Nom de secret** : un mot entier `KEY`, `KEYS`, `TOKEN`, `TOKENS`, `SECRET`, `SECRETS`,
   `PASSWORD`, `PASSWORDS`, `PASSWD`, `CREDENTIAL`, `CREDENTIALS`, `AUTH`, `COOKIE`, `COOKIES`,
   `SIGNATURE`, ou un mot qui se termine par l'un d'eux (`APIKEY`, `MYTOKEN`). `ORGAN_ENV_FILE`,
-  `USERPROFILE`, `PATH`, `APPDATA`, `COMSPEC` restent bénins. Un tel nom est refusé **même en
+  `USERPROFILE`, `PATH`, `APPDATA`, `COMSPEC` restent bénins. Depuis le 31/12, aussi `HEADERS`, `DSN`
+  et les adresses de base (`…_PG_URL`, `DATABASE_URL`, `CONNECTION_STRING`…). Un tel nom est refusé **même en
   lecture nommée** (`$env:<NOM>`, `-Name <NOM>`, `printenv <NOM>`, `/v <NOM>`, `gc Env:<NOM>`) ;
-  le motif de refus donne la forme de présence (`Test-Path Env:<NOM>`).
+  le motif de refus donne les formes de présence et de longueur, en Bash et en PowerShell.
 - **Opérateur dynamique sur le registre** (`gci HKCU:\ | % { Get-ItemProperty $_.PSPath }`) : refusé
   quand un jeton du texte est la clé d'environnement ou un **ancêtre** sans joker (`HKCU:`,
   `HKCU:\`, `HKLM:\SYSTEM\…\Session Manager`). Une énumération d'une autre branche
@@ -3556,8 +3557,8 @@ l'antislash avant `reg.exe` (qui reçoit `HKCUEnvironment` et échoue). La forme
 - **Variables lues par un autre outil** (`wmic`, `python -c "import os; print(os.environ)"`,
   `[IO.File]::ReadAllText($env:X)`) : hors périmètre de ce volet — la garde ne voit que le
   vocabulaire mesuré ici.
-- **Sous l'outil Bash**, `$GITHUB_TOKEN` / `${GITHUB_TOKEN}` ne sont pas lus (non mesuré comme
-  affichage) ; seul le side Bash de l'issue (`env`, `printenv`, `reg query`) est couvert.
+- **Sous l'outil Bash**, `$GITHUB_TOKEN` / `${GITHUB_TOKEN}` : lus depuis le 31/12 (voir § « Les
+  formes qui affichaient encore la valeur »).
 - Le refus de `Get-ItemPropertyValue <clé>` **sans** `-Name` (qui échoue en vrai, paramètre
   obligatoire) est un fail-closed assumé.
 
@@ -3659,9 +3660,7 @@ affichée si `$Matches` est affichée.
 
 **Refus en trop, assumés** (le shell n'affiche pas la valeur, la garde refuse quand même) :
 
-- `printenv X | wc -c`, `echo "$K" | wc -c` : le nombre de caractères de la valeur ;
 - `H=$(echo "$(printenv X)")` : la substitution imbriquée ;
-- `if ! echo "$(printenv X)" | grep -q x` : le test ;
 - `xargs -I{} curl … <<< "$K"` : le here-string ;
 - `K=$(env)` et `K=$(env); echo "$K" > /dev/null` : un vidage rangé, sans affichage —
   l'environnement complet contient des secrets ;
@@ -3746,3 +3745,68 @@ rapport à la garde d'avant le correctif, tous de la forme 3 (`.Length` : refus 
 explicites) : **0 écart** sur cette branche ; 26 sur la garde de `main` `2d57753d` (les faux refus).
 
 **Suite.** 4 583 assertions, ALL GREEN (4 543 sur `main` `2d57753d`, + 40).
+
+### Les formes qui affichaient encore la valeur (31/12, #5912 volet `display-escapes`)
+
+**L'incident.** Une session de web2 a affiché `ANTHROPIC_CUSTOM_HEADERS`, qui porte la clé du
+proxy : son nom ne ressemblait pas à un secret, et la forme (`@($env:X) -ne $null`) passait pour une
+comparaison. En cherchant les formes voisines, d'autres sont apparues ; en rejouant les commandes
+réelles, des refus à tort aussi.
+
+**Ce qui est refusé en plus :**
+
+| Forme | Pourquoi elle affiche |
+|---|---|
+| `printenv X_HEADERS`, `$env:X_PG_URL`, `$env:SENTRY_DSN` | le nom ne le dit pas, la valeur porte la clé ou le mot de passe |
+| `@($env:X_TOKEN) -ne $null` (aussi `-match`, `-like`, `,$env:X …`) | comparer un **tableau** le filtre : PowerShell rend l'élément, pas un booléen |
+| `$env:X_TOKEN -match '.+'; $Matches[0]` | `-match` range la valeur dans `$Matches` |
+| `@{ 'api-key' = $env:X_TOKEN }`, `@($env:X_TOKEN, 'b')`, `'x' + $env:X_TOKEN` | l'expression n'est ni rangée ni passée : elle s'affiche |
+| `echo "$X_TOKEN"` (Bash, variable **héritée**) | même source que `printenv X_TOKEN` |
+| `echo "${X_TOKEN:-absente}"`, `${X_TOKEN:0:7}` | `:-` rend la **valeur** quand elle existe ; un préfixe est un morceau de la valeur |
+| `cat <<EOF … $X_TOKEN … EOF`, `$(printenv X_TOKEN)` dans ce corps | le lecteur du here-document l'affiche |
+| ``K=`printenv X_KEY` `` puis, à la ligne, `echo "$K"` | en Bash, le backtick de fin de ligne **ferme** la substitution : ce n'est pas une continuation |
+
+**Ce qui passe désormais :** la longueur (`"$($env:X_TOKEN.Length)"`, `printenv X | wc -c`), une
+empreinte (`printf %s "$X_KEY" | sha256sum`), un compte (`grep -c`, `grep -q`), l'entrée standard de
+`gh auth login --with-token` et de `docker login --password-stdin`, les noms et longueurs d'un
+préfixe (`Get-ChildItem Env:X_* | ForEach-Object { "$($_.Name) len=$($_.Value.Length)" }`), un en-tête
+dans une substitution affichée (`echo "$(curl -H "k: $(printenv X_KEY)" …)"`).
+
+**Comment c'est décidé.**
+
+- **PowerShell** (`psLayout`, `psExpressionDisplayed`) : une passe donne à chaque mot son groupe
+  (tableau, sous-expression, table de hachage, bloc, appel), le début de son instruction et si elle
+  affecte. Une lecture s'affiche quand l'instruction n'affecte pas et que son premier mot n'est pas une
+  commande. Les commentaires sont effacés d'abord : l'apostrophe de `# l'environnement` décalait
+  tous les mots suivants.
+- **Bash** (`bashEnvironmentReads`, `bashUseAt`, `bashPipeKeepsValue`) : une variable en
+  **majuscules** au nom de secret est une source dès le début du texte, jusqu'à l'endroit où le texte
+  la remplit (`for`, `read`, affectation) : affichée **avant**, elle montre la valeur héritée. `…_FILE`, `…_PATH`, `…_ID`, `…_COUNT`, `…TOKENS`… n'en sont pas. Une
+  substitution citée se lit de l'intérieur vers l'extérieur : c'est le programme qui reçoit la valeur
+  qui décide. Un tube ne lève le refus que si l'étage suivant ne la rend pas.
+- **Le motif de refus** donne des formes à copier ; la suite vérifie que chacune passe.
+
+**Rejeu sur les commandes réelles** (1 383 034 commandes distinctes des transcriptions d'ai-01) :
+44 verdicts changent.
+
+| Sens | Bash | PowerShell | Lecture |
+|---|---|---|---|
+| passe → refus | 26 | 1 | 25 affichent ou écrivent la valeur ou un morceau ; 2 sont refusées à tort (limites ci-dessous) |
+| refus → passe | 2 | 15 | noms, longueurs, texte d'un message : aucune valeur |
+
+Parmi les 26 : 14 emploient `${X:-non}`, dont 11 `${X:+oui}${X:-non}`, écrite pour **éviter**
+d'afficher la valeur. La forme sûre est `${X:+definie}` seule, ou `${#X}`.
+
+**Limites, mesurées rares ou absentes sur ces commandes :**
+
+- **passent** : `${!v}` ; `node -e` ou `python -c` qui parcourt l'environnement (5 commandes) ;
+  `/proc/<pid>/environ` (13) ; `set`, `export -p`, `cmd /c set` ; en PowerShell, `foreach ($t in
+  $env:X)`, `switch -regex`, `[regex]::Match(…)`, `Select-String -InputObject` ; un here-document
+  écrit dans un fichier (`cat > f <<EOF`), qui n'affiche rien à l'écran ;
+- **refusées à tort** : une valeur rangée depuis un bloc, `$c = if ($env:X) { $env:X } else { 'n' }` ou
+  `$l = $lignes | ForEach-Object { 'X=' + $cle }` ; une valeur PowerShell capturée par
+  Bash (`K=$(powershell …)`) ; un here-document **cité** dont le texte contient `printenv X_KEY` entre
+  backticks, dans une substitution (`git commit -m "$(cat <<'EOF' …`) — passer le texte par un fichier.
+
+**Suite.** 4 713 assertions, ALL GREEN (4 583 avant) ; 35 règles neutralisées une à une, 35 vues par les
+tests. Sur 17 textes de 4 à 207 Ko, 1,1 s au plus, comme sur `main`.
