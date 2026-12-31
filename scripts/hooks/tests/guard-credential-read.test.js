@@ -9257,7 +9257,6 @@ const T5912T_SH_DENY = [
   ["valeur copiee : K2=$K", "K=$(printenv GH_TOKEN); K2=$K; echo \"$K2\""],
   ["valeur copiee : H=\"$K\"", "K=$(printenv GH_TOKEN); H=\"$K\"; printf '%s' \"$H\""],
   ["valeur dans une substitution imbrique", "K=$(printenv GH_TOKEN); H=$(echo \"$K\"); echo \"$H\""],
-  ["compte par wc -c", "K=$(printenv GH_TOKEN); echo \"$K\" | wc -c"],
   ["interpreteur : valeur en prefixe", "T=$(printenv GH_TOKEN) bash -c 'echo \"$T\"'"],
   ["interpreteur : bash -c", "T=$(printenv GH_TOKEN); bash -c 'echo \"$T\"'"],
   ["interpreteur : sh -c", "T=$(printenv GH_TOKEN); sh -c \"echo $T\""],
@@ -9265,7 +9264,6 @@ const T5912T_SH_DENY = [
   ["eval (double)", "T=$(printenv GH_TOKEN); eval \"echo \\\"$T\\\"\""],
   ["for : valeur du tableau", "for K in $(printenv GH_TOKEN); do echo \"$K\"; done"],
   ["substitution affichee", "echo \"$(printenv GH_TOKEN)\""],
-  ["substitution affichee | wc -c", "echo \"$(printenv GH_TOKEN)\" | wc -c"],
   ["substitution imbrique", "H=$(echo \"$(printenv GH_TOKEN)\"); echo \"$H\""],
   ["sudo printenv", "sudo printenv GH_TOKEN"],
   ["timeout printenv", "timeout 5 printenv GH_TOKEN"],
@@ -9283,7 +9281,6 @@ const T5912T_SH_DENY = [
   ["bash -c avec substitution", "bash -c 'echo \"$(printenv GH_TOKEN)\"'"],
   ["bash -c printenv", "bash -c 'printenv GH_TOKEN'"],
   ["eval avec substitution", "eval 'echo \"$(printenv GH_TOKEN)\"'"],
-  ["printenv | wc -c", "printenv GH_TOKEN | wc -c"],
 ];
 for (const [name, command] of T5912T_SH_DENY) {
   deny("T5912T_SH Bash : " + name, "Bash", { command });
@@ -9307,6 +9304,9 @@ const T5912T_SH_PASS = [
   ["en-tete sur substitution", "curl -s -H \"Authorization: Bearer $(printenv GH_TOKEN)\" https://example.invalid/x"],
   ["affectation seule : passe", "K=$(printenv GH_TOKEN)"],
   ["printenv vers /dev/null", "printenv GH_TOKEN > /dev/null"],
+  ["compte par wc -c", "K=$(printenv GH_TOKEN); echo \"$K\" | wc -c"],
+  ["substitution affichee | wc -c", "echo \"$(printenv GH_TOKEN)\" | wc -c"],
+  ["printenv | wc -c", "printenv GH_TOKEN | wc -c"],
 ];
 for (const [name, command] of T5912T_SH_PASS) {
   pass("T5912T_SH Bash : " + name, "Bash", { command });
@@ -9348,7 +9348,6 @@ const T5912P_SH_DENY = [
   ["intermediaire : en-tete", "H=$(echo \"$(printenv GH_TOKEN)\"); curl -s -H \"Authorization: Bearer $H\" https://example.invalid/x"],
   ["then echo", "then echo \"$(printenv GH_TOKEN)\""],
   ["do echo", "do echo \"$(printenv GH_TOKEN)\"; done"],
-  ["if ! echo | grep -q", "if ! echo \"$(printenv GH_TOKEN)\" | grep -q x; then echo no; fi"],
   ["tee /dev/null", "echo \"$(printenv GH_TOKEN)\" | tee /dev/null"],
   ["vers un fichier", "echo \"$(printenv GH_TOKEN)\" > out.txt"],
   ["variable vers un fichier", "K=$(printenv GH_TOKEN); echo \"$K\" > out.txt"],
@@ -9373,10 +9372,166 @@ const T5912P_SH_PASS = [
   ["while : test -n", "while [ -n \"$(printenv GH_TOKEN)\" ]; do break; done"],
   ["redirection 2>&1 >/dev/null", "echo \"$(printenv GH_TOKEN)\" 2>&1 >/dev/null"],
   ["variable 2>&1 >/dev/null", "K=$(printenv GH_TOKEN); echo \"$K\" 2>&1 >/dev/null"],
+  ["if ! echo | grep -q", "if ! echo \"$(printenv GH_TOKEN)\" | grep -q x; then echo no; fi"],
 ];
 for (const [name, command] of T5912P_SH_PASS) {
   pass("T5912P_SH Bash : " + name, "Bash", { command });
 }
+
+// --- #5912, volet display-escapes (31/12) : les formes qui affichaient la valeur sans
+// etre refusees (l'incident de web2 : un nom en HEADERS), et les refus a tort releves en
+// rejouant les commandes reelles de la flotte. Un test par forme.
+
+const D5912E_PS = [
+  ["le nom en HEADERS (l'incident)", "$env:X_CUSTOM_HEADERS"],
+  ["une adresse de base, qui porte son mot de passe", "$env:X_PG_URL"],
+  ["DATABASE_URL", "$env:DATABASE_URL"],
+  ["un DSN", "$env:SENTRY_DSN"],
+  ["comparer un tableau le filtre", "@($env:X_TOKEN) -ne $null"],
+  ["comparer un tableau a la chaine vide", "@($env:X_TOKEN) -ne ''"],
+  ["-match sur un tableau", "@($env:X_TOKEN) -match '.'"],
+  ["-like sur un tableau", "@($env:X_TOKEN) -like '*'"],
+  ["virgule unaire", ",$env:X_TOKEN -ne $null"],
+  ["liste a virgule", "($env:X_TOKEN,'a') -ne $null"],
+  ["tableau d'une lecture .NET", "@([Environment]::GetEnvironmentVariable('X_TOKEN','User')) -ne $null"],
+  ["tableau apres une autre instruction", "$a = 1; @($env:X_TOKEN) -ne $null"],
+  ["$matches", "$env:X_TOKEN -match '.+'; $matches"],
+  ["$Matches[0]", "$env:X_TOKEN -match '.+'; $Matches[0]"],
+  ["$Matches dans un if", "if ($env:X_TOKEN -match '.+') { $Matches[0] }"],
+  ["$Matches.1", "if ($env:X_TOKEN -match '^(.*)$') { Write-Host $Matches.1 }"],
+  ["table de hachage affichee, cle citee", "@{ 'api-key' = $env:X_TOKEN }"],
+  ["table de hachage affichee, deuxieme cle", "@{ a = 1; 'api-key' = $env:X_TOKEN }"],
+  ["table de hachage rangee puis affichee", "$h = @{ 'k' = $env:X_TOKEN }; $h"],
+  ["tableau affiche", "@($env:X_TOKEN, 'b')"],
+  ["tableau affiche, sur plusieurs lignes", "@(\n 'x',\n $env:B_TOKEN\n)"],
+  ["tableau range puis affiche", "$c = @($env:X_TOKEN, 'b'); $c"],
+  ["virgule sans parenthese", "'x', $env:B_TOKEN"],
+  ["concatenation", "'x' + $env:B_TOKEN"],
+  ["un prefixe : nom, longueur et debut de la valeur", "Get-ChildItem Env: | Where-Object Name -like 'ANTHROPIC*' | ForEach-Object { \"$($_.Name) $($_.Value.Length) $($_.Value.Substring(0,60))\" }"],
+  ["un prefixe : la valeur quand elle est courte", "Get-ChildItem Env:ANTHROPIC_* | ForEach-Object { if ($_.Value.Length -gt 60) { \"$($_.Name) len=$($_.Value.Length)\" } else { \"$($_.Name)=$($_.Value)\" } }"],
+  ["un prefixe : masque incomplet", "Get-ChildItem Env:ANTHROPIC_* | ForEach-Object { \"$($_.Name)=\" + ($_.Value -replace 'sk-.*','***') }"],
+  ["une apostrophe en commentaire ne cache pas la suite", "# l'environnement\n$env:X_TOKEN"],
+];
+for (const [name, command] of D5912E_PS) {
+  deny("#5912 E PowerShell : " + name, "PowerShell", { command });
+}
+
+const P5912E_PS = [
+  ["HEADER au singulier est un nom ordinaire", "$env:X_HEADER_COLOR"],
+  ["une adresse web n'est pas un secret", "$env:ANTHROPIC_BASE_URL"],
+  ["-match seul rend un booleen", "$env:X_TOKEN -match '^sk-'"],
+  ["-match dans un if", "if ($env:X_TOKEN -match '^sk-') { 'ok' }"],
+  ["$matches d'autre chose", "(Get-Content a.txt) -match 'x'; $matches"],
+  ["longueur dans une chaine", "\"len=$($env:X_TOKEN.Length)\""],
+  ["longueur par Write-Host", "Write-Host \"len=$($env:X_TOKEN.Length)\""],
+  ["noms et longueurs d'un prefixe", "Get-ChildItem Env:ANTHROPIC_* | ForEach-Object { \"$($_.Name) len=$($_.Value.Length)\" }"],
+  ["table de hachage, cle citee, rangee", "$h=@{'api-key'=$env:X_TOKEN}; irm http://h -Headers $h"],
+  ["table de hachage, cle citee, passee", "irm -Uri http://h -Headers @{ 'api-key' = $env:X_TOKEN }"],
+  ["table de hachage, deuxieme cle", "irm http://h -Headers @{ a = 1; 'api-key' = $env:X_TOKEN }"],
+  ["table de hachage sur plusieurs lignes", "$h = @{\n 'a' = 1\n 'api-key' = $env:X_TOKEN\n}\nirm http://h -Headers $h"],
+  ["reponse gardee", "$r = irm -Uri http://h -Headers @{ 'api-key' = $env:X_TOKEN }"],
+  ["tableau range, puis compte", "$c = @($env:X_TOKEN, 'b'); $c.Count"],
+  ["tableau range sur plusieurs lignes", "$l = @(\n $env:A_TOKEN,\n $env:B_TOKEN\n)\n$l.Count"],
+  ["tableau passe a une commande", "foo -List @(\n 'x',\n $env:B_TOKEN\n)"],
+  ["deux lectures .NET rangees", "$c = @([Environment]::GetEnvironmentVariable('X_TOKEN','User'), [Environment]::GetEnvironmentVariable('X_TOKEN','Process')); $c.Count"],
+  ["concatenation rangee", "$c = 'Bearer ' + $env:X_TOKEN; irm http://h -Headers @{Authorization=$c}"],
+  ["${env:ProgramFiles(x86)}", "$paths = @(\n \"$env:ProgramFiles\\Google\",\n \"${env:ProgramFiles(x86)}\\Google\"\n)\nforeach ($p in $paths) { Test-Path $p }"],
+  ["${env:ProgramFiles(x86)} affiche", "Write-Output \"${env:ProgramFiles(x86)}\""],
+  ["une apostrophe en commentaire", "# l'environnement\n$h = @{ 'k' = $env:X_TOKEN }; irm http://h -Headers $h"],
+];
+for (const [name, command] of P5912E_PS) {
+  pass("#5912 E PowerShell : " + name, "PowerShell", { command });
+}
+
+const D5912E_SH = [
+  ["le nom en HEADERS (l'incident)", "printenv X_CUSTOM_HEADERS"],
+  ["echo du meme nom", "echo \"$X_CUSTOM_HEADERS\""],
+  ["une adresse de base", "echo \"$X_PG_URL\""],
+  ["echo d'une variable heritee", "echo \"$X_TOKEN\""],
+  ["${X:-non} affiche la valeur quand elle existe", "echo \"${X_TOKEN:+oui}${X_TOKEN:-non}\""],
+  ["un prefixe de la valeur", "echo \"${X_TOKEN:0:7}\""],
+  ["par cat", "echo \"$X_TOKEN\" | cat"],
+  ["par base64", "echo \"$X_TOKEN\" | base64"],
+  ["par cut", "echo \"$X_TOKEN\" | cut -c1-40"],
+  ["par grep -o", "echo \"$X_TOKEN\" | grep -o \"gh.*\""],
+  ["par tee avant l'empreinte", "echo \"$X_TOKEN\" | tee /tmp/f | sha256sum"],
+  ["un code en ligne peut l'afficher", "python -c \"print(1)\" \"$X_TOKEN\""],
+  ["bash -c", "bash -c 'echo \"$X_KEY\"'"],
+  ["bash -c, prefixe", "bash -c 'echo \"sha=$(printf %s \"$X_KEY\" | cut -c1-16)\"'"],
+  ["substitutions imbriquees", "echo \"$(echo \"$(printenv X_KEY)\")\""],
+  ["une valeur composee puis affichee", "H=\"$(printf 'k: %s' \"$X_KEY\")\"; echo \"$H\""],
+  ["un nom calcule", "v=X_KEY; echo \"len=$(printenv $v)\""],
+  ["here-document lu par cat", "cat <<EOF\n$X_KEY\nEOF"],
+  ["here-document, substitution", "cat <<EOF\nv=$(printenv X_KEY)\nEOF"],
+  ["here-document, tout l'environnement", "cat <<EOF\n$(env)\nEOF"],
+  ["here-document, backticks", "cat <<EOF\nv=`printenv X_KEY`\nEOF"],
+  ["backtick en fin de ligne : ce n'est pas une continuation", "K=`printenv X_KEY`\necho \"$K\""],
+  ["backtick en fin de ligne, affiche", "echo `printenv X_KEY`\nls"],
+];
+for (const [name, command] of D5912E_SH) {
+  deny("#5912 E Bash : " + name, "Bash", { command });
+}
+
+const P5912E_SH = [
+  ["un chemin n'est pas la valeur", "echo \"$X_TOKEN_FILE\""],
+  ["un compte de jetons", "echo \"$MAX_TOKENS\""],
+  ["presence et longueur", "echo \"${X_TOKEN:+oui}\" \"${#X_TOKEN}\""],
+  ["test -n", "[ -n \"$X_TOKEN\" ] && echo oui"],
+  ["en-tete dans une substitution affichee", "echo \"h=$(curl -s -H \"api-key: $X_API_KEY\" http://h/healthz)\""],
+  ["en-tete, avec un format -w", "echo \"h=$(curl -s -w \"%{http_code} %{time_total}s\" -m 8 -H \"api-key: $X_API_KEY\" http://h/healthz)\""],
+  ["en-tete sur une substitution imbriquee", "echo \"$(curl -H \"k: $(printenv X_KEY)\" http://h)\""],
+  ["apostrophe avant la substitution", "echo \"it's $(curl -s -H \"k: $X_KEY\" http://h)\""],
+  ["apostrophe en commentaire", "# it's a note\necho \"$(curl -s -H \"k: $X_KEY\" http://h)\""],
+  ["prefixe d'affectation dans une boucle", "for n in 1 2; do GH_TOKEN=\"$GH_TOKEN\" gh pr view $n; done"],
+  ["prefixe d'affectation", "GH_TOKEN=\"$GH_READ_TOKEN\" gh api repos/x --paginate"],
+  ["prefixe d'affectation dans une substitution", "echo \"total: $(GH_TOKEN=\"$GH_READ_TOKEN\" gh api \"repos/x?status=q\")\""],
+  ["compte de caracteres", "printf %s \"$X_BEARER_TOKEN\" | wc -c"],
+  ["compte de caracteres, nom calcule", "v=X_KEY; echo \"len=$(printenv $v | wc -c)\""],
+  ["empreinte", "echo \"sha=$(printf %s \"$X_KEY\" | sha256sum | cut -c1-16)\""],
+  ["empreinte de printenv", "printenv X_KEY | sha256sum"],
+  ["empreinte dans bash -c", "bash -c 'printf %s \"$(printenv X_KEY)\" | sha256sum'"],
+  ["compte de lignes", "printf '%s' \"$X_HEADERS\" | grep -ci proxy"],
+  ["entree standard de gh", "echo \"$GH_TOKEN\" | gh auth login --with-token"],
+  ["entree standard de docker", "echo \"$X_TOKEN\" | docker login -u u --password-stdin r"],
+  ["argument d'un script", "python script.py --key \"$X_API_KEY\""],
+  ["valeur composee puis transmise", "H=\"$(printf 'k: %s' \"$X_KEY\")\"; curl -H \"$H\" http://h"],
+  ["nom entre guillemets simples, range", "K='$X_TOKEN'; echo \"$K\""],
+  ["here-document cite", "cat <<'EOF'\n$X_KEY\nEOF"],
+  ["here-document cite qui parle de printenv", "cat > a.txt <<'EOF'\n$(printenv X_KEY)\nEOF"],
+  ["here-document, noms seuls", "cat <<EOF\n$(env | cut -d= -f1)\nEOF"],
+  ["here-document lu par curl", "curl -d @- http://h <<EOF\n{\"k\":\"$(printenv X_KEY)\"}\nEOF"],
+  ["backtick en fin de ligne, valeur transmise", "K=`printenv X_KEY`\ncurl -H \"k: $K\" http://h"],
+  ["here-document, longueur", "cat <<EOF\nlen=$(printenv X_KEY | wc -c)\nEOF"],
+];
+for (const [name, command] of P5912E_SH) {
+  pass("#5912 E Bash : " + name, "Bash", { command });
+}
+
+// Le motif de refus donne des formes a copier : chacune, son nom rempli, doit passer.
+{
+  const refused = deny("#5912 E motif : une variable au nom de secret", "Bash", { command: "echo \"$X_TOKEN\"" });
+  const forms = [
+    ["Bash", 'echo "${<NOM>:+definie}" "${#<NOM>}"'],
+    ["PowerShell", "Test-Path Env:<NOM>"],
+    ["PowerShell", '"$($env:<NOM>.Length)"'],
+    ["PowerShell", 'Get-ChildItem Env:<PREFIXE>* | ForEach-Object { "$($_.Name) len=$($_.Value.Length)" }'],
+    ["Bash", 'printf %s "$<NOM>" | sha256sum'],
+  ];
+  for (const [tool, form] of forms) {
+    check("#5912 E motif : la forme y figure telle quelle : " + form, refused.stderr.includes(form), JSON.stringify(refused.stderr));
+    pass("#5912 E motif : la forme conseillee passe : " + form, tool, {
+      command: form.replace(/<NOM>/g, "X_TOKEN").replace(/<PREFIXE>/g, "X_"),
+    });
+  }
+  check("#5912 E motif : ni la variable tapee ni sa valeur", !/X_TOKEN/.test(refused.stderr), JSON.stringify(refused.stderr));
+}
+
+// LIMITES CONNUES, mesurees sur 1 383 034 commandes de la flotte : rares ou absentes. Les
+// figer dit ce que la garde ne voit pas ; un correctif futur les fera basculer.
+pass("LIMITE CONNUE : #5912 E : expansion indirecte", "Bash", { command: "v=X_KEY; echo \"${!v}\"" });
+pass("LIMITE CONNUE : #5912 E : here-document ecrit dans un fichier", "Bash", { command: "cat > a.txt <<EOF\n$(printenv X_KEY)\nEOF" });
+pass("LIMITE CONNUE : #5912 E : un interpreteur qui lit l'environnement", "Bash", { command: "node -e \"console.log(process.env)\"" });
+deny("LIMITE CONNUE : #5912 E : la valeur rangee par un if (refus a tort)", "PowerShell", { command: "$c = if ($env:X_TOKEN) { $env:X_TOKEN } else { 'n' }" });
 
 console.log(
   failures === 0

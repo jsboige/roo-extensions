@@ -2942,12 +2942,15 @@ function stripComments(segment, tool, record, hdState) {
 //     qu'un blanc n'est jamais une fin de verbe) : cette forme releve
 //     de la passe principale, comme la forme equivalente du backtick sous
 //     PowerShell (deja dans la regarde).
-function joinContinuations(text) {
+// `bashOnly` : le texte est du Bash, ou un backtick en fin de ligne FERME une
+// substitution (`K=\`printenv X\`` puis `echo "$K"` a la ligne) : seul
+// l'antislash y continue la ligne (#5912).
+function joinContinuations(text, bashOnly) {
   const map = [];
   let joined = "";
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
-    if (c === "\\" || c === "`") {
+    if (c === "\\" || (c === "`" && !bashOnly)) {
       let j = i + 1;
       if (text[j] === "\r") j += 1;
       if (text[j] === "\n") {
@@ -3356,6 +3359,11 @@ const ENV_REGISTRY_MENTION_RE = /registry::|hk(?:cu|lm)(?::|\\|$)|hkey_(?:curren
 // Un nom de variable qui "ressemble a un secret" : un mot entier KEY/TOKEN/
 // SECRET/... ou un mot qui se termine par l'un d'eux (APIKEY, MYTOKEN).
 // ORGAN_ENV_FILE, USERPROFILE, PATH, APPDATA, COMSPEC restent benins.
+// Une variable d'EN-TETES porte la cle entiere (`ANTHROPIC_CUSTOM_HEADERS`,
+// affichee sur un siege le 31/12) ; l'adresse d'une base porte son mot de passe
+// (`…_PG_URL`, `DATABASE_URL`, `…_DSN`, `…_CONNECTION_STRING`).
+const ENV_DB_ADDRESS_RE =
+  /(?:^|_)(?:(?:PG|POSTGRES|POSTGRESQL|DATABASE|DB|MYSQL|MONGO|MONGODB|REDIS|AMQP|RABBITMQ)_(?:URL|URI)|CONNECTION_?STRING|CONN_STR)$/;
 function envLooksSecretName(raw) {
   const name = String(raw == null ? "" : raw).replace(/^['"$%]+|['"$%]+$/g, "");
   if (!name) return false;
@@ -3363,13 +3371,14 @@ function envLooksSecretName(raw) {
   const exact = {
     KEY: 1, KEYS: 1, TOKEN: 1, TOKENS: 1, SECRET: 1, SECRETS: 1, PASSWORD: 1, PASSWORDS: 1,
     PASSWD: 1, CREDENTIAL: 1, CREDENTIALS: 1, AUTH: 1, COOKIE: 1, COOKIES: 1, SIGNATURE: 1,
+    HEADERS: 1, DSN: 1,
   };
   const suffix = ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "CREDENTIALS", "AUTH", "COOKIE", "SIGNATURE"];
   for (const w of words) {
     if (exact[w]) return true;
     for (const s of suffix) if (w.length > s.length && w.slice(-s.length) === s) return true;
   }
-  return false;
+  return ENV_DB_ADDRESS_RE.test(words.join("_"));
 }
 
 function envRegistryNorm(raw) {
@@ -3646,7 +3655,97 @@ const PS_ENV_NAMES_ONLY_RE =
 const PS_ENV_NAMES_ONLY_PIPE_RE = /\s*\|\s*(?:foreach-object|%)\s*\{\s*\$_\s*\.\s*Name\s*\}(?=\s*[;|)]|\s*$)/iy;
 function psEnvNamesOnlyPipe(text, at) {
   PS_ENV_NAMES_ONLY_PIPE_RE.lastIndex = at;
-  return PS_ENV_NAMES_ONLY_PIPE_RE.test(text);
+  return PS_ENV_NAMES_ONLY_PIPE_RE.test(text) || psEnvSafeProjection(text, at);
+}
+
+// Un pipeline qui ne laisse sortir que les NOMS et les LONGUEURS : c'est la
+// forme a proposer a qui veut savoir quelles variables sont posees. Etages lus
+// de gauche a droite : un filtre ou un tri (`Where-Object`, `Sort-Object`) laisse
+// passer les objets ; la premiere projection decide. `ForEach-Object { … }` et
+// `Select-Object …` passent quand CHAQUE `$_` est `$_.Name`, `$_.Key` ou
+// `$_.Value.Length` ; `Measure-Object` compte. Tout le reste : refus.
+const PS_ENV_STAGE_MAX = 8;
+const PS_ENV_ITEM_RE = /\$(?:_|PSItem)(?![A-Za-z0-9_])/gi;
+const PS_ENV_ITEM_SAFE_RE = /\$(?:_|PSItem)\s*\.\s*(?:(?:Name|Key)(?![A-Za-z0-9_(.])|Value\s*\.\s*Length(?![A-Za-z0-9_]))/gi;
+const PS_ENV_SELECT_WORD_RE =
+  /^(?:name|key|-property|-expandproperty|-expand|-first|-last|-skip|-unique|\d+)$/i;
+function psEnvItemsSafe(body) {
+  const all = body.match(PS_ENV_ITEM_RE);
+  if (all === null) return true;
+  const safe = body.match(PS_ENV_ITEM_SAFE_RE);
+  return safe !== null && safe.length === all.length;
+}
+// Les etages d'un pipeline a partir de `at` : [{ from, to }], null quand la
+// suite n'est pas un pipeline lisible dans la borne.
+function psPipelineStages(text, at) {
+  const out = [];
+  let i = at;
+  const skip = () => { while (i < text.length && /\s/.test(text[i])) i += 1; };
+  const limit = Math.min(text.length, at + PS_STATEMENT_MAX);
+  while (out.length < PS_ENV_STAGE_MAX) {
+    skip();
+    if (text[i] !== "|" || text[i + 1] === "|") break;
+    i += 1;
+    skip();
+    const from = i;
+    let depth = 0;
+    while (i < limit) {
+      const c = text[i];
+      if (c === "'" || c === '"') { i = psSkipQuoted(text, i, c); continue; }
+      if (c === "`") { i += 2; continue; }
+      if (c === "(" || c === "{" || c === "[") depth += 1;
+      else if (c === ")" || c === "}" || c === "]") {
+        if (depth === 0) break;
+        depth -= 1;
+      } else if (depth === 0 && (c === "|" || c === ";" || c === "\n" || c === "\r")) break;
+      i += 1;
+    }
+    if (i >= limit && limit < text.length) return null;
+    out.push({ from: from, to: Math.min(i, text.length) });
+  }
+  return out;
+}
+// Le fragment sans ses chaines : sa STRUCTURE (`"{0}" -f …` n'ouvre pas un bloc).
+function psWithoutStrings(fragment) {
+  let out = "";
+  let i = 0;
+  while (i < fragment.length) {
+    const c = fragment[i];
+    if (c === "'" || c === '"') { i = psSkipQuoted(fragment, i, c); continue; }
+    out += c;
+    i += 1;
+  }
+  return out;
+}
+function psEnvSafeProjection(text, at) {
+  const stages = psPipelineStages(text, at);
+  if (stages === null) return false;
+  for (const st of stages) {
+    const body = text.slice(st.from, st.to);
+    const nm = /^([A-Za-z][A-Za-z-]*|[%?])/.exec(body);
+    if (nm === null) return false;
+    const name = nm[1].toLowerCase();
+    const rest = body.slice(nm[0].length);
+    if (name === "where-object" || name === "where" || name === "?" || name === "sort-object" || name === "sort") {
+      // Un bloc qui affiche au passage (`{ Write-Host $_.Value; $true }`).
+      if (/[;\n]|\b(?:write|out|tee|set|add|export|invoke|start)-|\b(?:echo|iex)\b/i.test(rest)) return false;
+      continue;
+    }
+    if (name === "measure-object" || name === "measure") return !/-(?:p|pr|property)/i.test(rest);
+    if (/\$(?:input|matches)\b/i.test(rest)) return false;
+    if (name === "foreach-object" || name === "%") {
+      return /^\s*\{[^{}]*\}\s*$/.test(psWithoutStrings(rest)) && psEnvItemsSafe(rest);
+    }
+    if (name === "select-object" || name === "select") {
+      if (!psEnvItemsSafe(rest)) return false;
+      // Les proprietes calculees (`@{n='len';e={$_.Value.Length}}`) sont sures
+      // quand chacun de leurs `$_` l'est ; il ne doit rester que des noms surs.
+      const words = rest.replace(/@\{[^{}]*\{[^{}]*\}[^{}]*\}/g, " ").split(/[\s,]+/).filter(Boolean);
+      return words.length + (rest.indexOf("@{") === -1 ? 0 : 1) > 0 && words.every((w) => PS_ENV_SELECT_WORD_RE.test(w));
+    }
+    return false;
+  }
+  return false;
 }
 // Valeur NOMMEE d'une cle : `.GetValue('<NOM>')` rend la valeur de ce nom --
 // refusee quand le nom ressemble a un secret ET que la valeur est affichee
@@ -3832,8 +3931,9 @@ function psInAssignment(occ) {
   for (let i = occ.hostIdx - 1; i >= floor; i -= 1) {
     const it = items[i];
     if (it.cmdPos) {
-      // `@` seul ouvre un litteral (`@(...)`, `@{...}`) : on le franchit.
-      if (it.value === "@") continue;
+      // `@` seul ouvre un litteral (`@(...)`, `@{...}`) : on le franchit, sauf
+      // s'il ouvre lui-meme l'instruction (`$x = …; @($x) -ne $null`).
+      if (it.value === "@" && !it.stmtPos) continue;
       return false;
     }
     if (PS_ASSIGN_OPERATORS.has(it.value)) {
@@ -3917,6 +4017,185 @@ function psReadTail(text, index, occ) {
   };
 }
 
+// La lecture est-elle un ELEMENT DE TABLEAU a gauche de l'operateur ? Sur un
+// tableau, une comparaison rend les ELEMENTS retenus, pas un booleen :
+// `@($env:N) -ne $null` et `,$env:N -ne ''` affichent la valeur (mesure 31/12,
+// 5.1 et 7). `closers` : les parentheses fermees apres la lecture.
+function psReadInArray(text, index, closers) {
+  let p = index - 1;
+  const blanks = () => { while (p >= 0 && (text[p] === " " || text[p] === "\t")) p -= 1; };
+  for (let k = 0; k < closers; k += 1) {
+    blanks();
+    if (text[p] === "," || text[p] === ";") return true;
+    if (text[p] !== "(") return false;
+    p -= 1;
+    if (text[p] === "@") return true;
+  }
+  blanks();
+  return text[p] === ",";
+}
+// Les operateurs qui FILTRENT un tableau ; `-contains`, `-in`, `-is`, `-and`
+// rendent un booleen quel que soit l'operande.
+const PS_FILTER_OPERATOR_RE = /^-[ic]?(?:eq|ne|gt|lt|ge|le|like|notlike|match|notmatch)$/;
+
+// La longueur seule sort-elle d'une sous-expression citee : `"$($env:N.Length)"` ?
+// Le membre doit etre DANS le `$(…)` : `"$env:N.Length"` rend la valeur
+// suivie du texte « .Length ».
+const PS_QUOTED_LENGTH_RE = /\s*\.\s*(?:length|count|longlength)\s*\)/iy;
+function psQuotedLengthOnly(text, start, index) {
+  let p = index - 1;
+  while (p > start && (text[p] === " " || text[p] === "\t")) p -= 1;
+  if (p <= start || text[p] !== "(" || text[p - 1] !== "$") return false;
+  PS_READ_TAIL_VAR_RE.lastIndex = index;
+  const m = PS_READ_TAIL_VAR_RE.exec(text);
+  if (m === null) return false;
+  PS_QUOTED_LENGTH_RE.lastIndex = index + m[0].length;
+  return PS_QUOTED_LENGTH_RE.test(text);
+}
+
+// Fin d'une chaine ouverte en `i`, here-string comprise (`@'…'@`, `@"…"@` : elle
+// finit par sa fermante en tete de ligne, et une apostrophe n'y ferme rien).
+function psSkipString(text, i) {
+  const c = text[i];
+  if (i > 0 && text[i - 1] === "@" && /^[ \t]*\r?\n/.test(text.slice(i + 1, i + 64))) {
+    const e = text.indexOf("\n" + c + "@", i);
+    return e < 0 ? text.length : e + 3;
+  }
+  return psSkipQuoted(text, i, c);
+}
+// Un commentaire `#…` ou `<#…#>` ouvert en `i` : l'offset de sa fin, -1 sinon.
+function psCommentEnd(text, i) {
+  if (text[i] === "<" && text[i + 1] === "#") {
+    const e = text.indexOf("#>", i + 2);
+    return e < 0 ? text.length : e + 2;
+  }
+  if (text[i] === "#" && (i === 0 || /[\s;(){}|,]/.test(text[i - 1]))) {
+    const e = text.indexOf("\n", i);
+    return e < 0 ? text.length : e;
+  }
+  return -1;
+}
+// Le texte sans ses commentaires, memes offsets : une apostrophe de commentaire
+// (`# this session's key`) ouvrait une chaine et decalait tous les mots.
+function psBlankComments(text) {
+  if (text.indexOf("#") === -1) return text;
+  let out = "";
+  let from = 0;
+  for (let i = 0; i < text.length;) {
+    const c = text[i];
+    if (c === "'" || c === '"') { i = psSkipString(text, i); continue; }
+    if (c === "`") { i += 2; continue; }
+    const e = psCommentEnd(text, i);
+    if (e < 0) { i += 1; continue; }
+    out += text.slice(from, i) + text.slice(i, e).replace(/[^\r\n]/g, " ");
+    from = e;
+    i = e;
+  }
+  return out + text.slice(from);
+}
+
+// Ou se trouve une position : le GROUPE qui l'enferme et l'INSTRUCTION qui la
+// porte. Une seule passe par texte (memorisee sur la liste des mots) : une suite
+// de reperes { at, group, from, assign } tries par offset -- a partir de `at`, le
+// groupe est `group`, l'instruction commence a `from`, et `assign` dit si un `=`
+// l'a deja ouverte. Les chaines sont sautees d'un bloc (les commentaires sont
+// deja blanchis, psBlankComments).
+//   kind "array" `@(`, "sub" `$(`, "hash" `@{`, "block" `{`, "call" (la liste
+//   d'arguments d'une methode ou un index), "paren" (un groupe simple).
+function psLayout(text, items) {
+  if (items.layout !== undefined) return items.layout;
+  const marks = [{ at: 0, group: null, from: 0, assign: false }];
+  const push = (at, group, from, assign) => { marks.push({ at: at, group: group, from: from, assign: assign }); };
+  let cur = marks[0];
+  const stack = [];
+  const n = text.length;
+  let i = 0;
+  while (i < n) {
+    const c = text[i];
+    if (c === "'" || c === '"') { i = psSkipString(text, i); continue; }
+    if (c === "`") { i += 2; continue; }
+    if (c === "(" || c === "{" || c === "[") {
+      const p = i > 0 ? text[i - 1] : "";
+      let kind = c === "{" ? "block" : "paren";
+      let at = i;
+      if (p === "@") { kind = c === "{" ? "hash" : "array"; at = i - 1; }
+      else if (c === "(" && p === "$") { kind = "sub"; at = i - 1; }
+      else if (c === "{" && p === "$") { i = text.indexOf("}", i) < 0 ? n : text.indexOf("}", i) + 1; continue; }
+      else if (c === "[" || /[A-Za-z0-9_\])}]/.test(p)) kind = c === "{" ? "block" : "call";
+      stack.push(cur);
+      push(i + 1, { kind: kind, at: at }, i + 1, false);
+      cur = marks[marks.length - 1];
+      i += 1;
+      continue;
+    }
+    if (c === ")" || c === "}" || c === "]") {
+      const back = stack.pop();
+      if (back !== undefined) {
+        push(i, back.group, back.from, back.assign);
+        cur = marks[marks.length - 1];
+      }
+      i += 1;
+      continue;
+    }
+    let cuts = c === ";" || c === "|" || (c === "&" && text[i + 1] === "&");
+    if (c === "\n") {
+      let p = i - 1;
+      while (p >= cur.from && /\s/.test(text[p])) p -= 1;
+      // Une ligne finie par un operateur continue l'instruction.
+      cuts = p >= cur.from && !/[,=+`]/.test(text[p]);
+    }
+    if (cuts) {
+      push(i + 1, cur.group, i + 1, false);
+      cur = marks[marks.length - 1];
+    } else if (c === "=" && !cur.assign) {
+      push(i + 1, cur.group, cur.from, true);
+      cur = marks[marks.length - 1];
+    }
+    i += 1;
+  }
+  items.layout = marks;
+  return marks;
+}
+function psPlaceOf(text, items, at) {
+  const marks = psLayout(text, items);
+  let lo = 0;
+  let hi = marks.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (marks[mid].at <= at) lo = mid + 1;
+    else hi = mid;
+  }
+  return marks[lo - 1];
+}
+
+// La valeur portee par une EXPRESSION sort-elle ? `'Bearer ' + $env:N`,
+// `$a, $env:N` partent vers la console ; dans un litteral (`@(…)`, `@{…}`), un
+// `$(…)` ou un groupe, c'est la place du GROUPE qui decide, de proche en proche.
+// Rangee par une affectation, passee a une methode ou a un programme : lue.
+const PS_COMMAND_HEAD_RE = /^\s*(?:&|\.[\s\\/]|~|([A-Za-z_][A-Za-z0-9_.-]*)|\d+[A-Za-z])/;
+function psExpressionDisplayed(text, items, index) {
+  let at = index;
+  for (let hop = 0; hop < 16; hop += 1) {
+    const place = psPlaceOf(text, items, at);
+    const g = place.group;
+    if (g !== null && g.kind === "hash") {
+      if (!place.assign) return false;   // une cle, pas une valeur
+      at = g.at;
+      continue;
+    }
+    const head = PS_COMMAND_HEAD_RE.exec(text.slice(place.from, Math.min(at, place.from + 256)));
+    if (head !== null) {
+      const name = String(head[1] || "").toLowerCase();
+      return PS_DISPLAY_SINKS.has(name) || PS_PIPELINE_CARRIERS.has(name);
+    }
+    if (place.assign) return false;
+    if (g === null || g.kind === "block") return true;
+    if (g.kind === "call") return false;
+    at = g.at;
+  }
+  return true;
+}
+
 // Premier mot qui commence a `at` ou apres (les mots sont tries).
 function psWordFrom(items, at) {
   let lo = 0;
@@ -3974,8 +4253,15 @@ function psEnvIsDisplayed(text, index, items) {
     // NOMBRE ; derriere la liste d'arguments d'un appel (ou un groupe ferme),
     // un operateur de TEST compare le resultat. La valeur ne sort pas. Tout
     // autre membre (`.Trim()`, `.Substring()`) garde la regle ci-dessous.
+    if (psQuotedLengthOnly(text, occ.host.start, index)) return false;
     const tail = psReadTail(text, index, occ);
-    if (tail !== null && tail.after >= occ.host.end) {
+    let filtered = false;    // element d'un tableau filtre : la valeur SORT
+    if (tail !== null && tail.member === null) {
+      const op = psWordFrom(items, tail.after);
+      filtered = op !== null && PS_FILTER_OPERATOR_RE.test(String(op.value).toLowerCase()) &&
+        /^\s*$/.test(text.slice(tail.after, op.start)) && psReadInArray(text, index, tail.closers);
+    }
+    if (!filtered && tail !== null && tail.after >= occ.host.end) {
       if (tail.member !== null) {
         if (PS_READ_LENGTH_MEMBER_RE.test(tail.member)) return false;
       } else if (tail.call || tail.closers > 0) {
@@ -3983,7 +4269,7 @@ function psEnvIsDisplayed(text, index, items) {
         if (w !== null && PS_TEST_OPERATORS.has(String(w.value).toLowerCase())) return false;
       }
     }
-    if (PS_TEST_OPERATORS.has(prev) || PS_TEST_OPERATORS.has(next)) return false;
+    if (!filtered && (PS_TEST_OPERATORS.has(prev) || PS_TEST_OPERATORS.has(next))) return false;
     // Cle de litteral (`@{ Cle = <valeur> }`) : ce qui decide de l'affichage
     // est le LITTERAL, pas la cle ; on remonte a son `@`.
     if (prev === "=" && occ.cmd !== null && /^[A-Za-z_][A-Za-z0-9_]*$/.test(occ.cmd.value)) {
@@ -4006,6 +4292,7 @@ function psEnvIsDisplayed(text, index, items) {
     if (PS_PIPELINE_CARRIERS.has(cmdName)) return !psPipelineEndsWithNull(text, occ.host.end);
     // Un litteral de type en tete (`[pscustomobject]@{…}`) s'affiche.
     if (/^\[[^\]]*\]@?$/.test(cmdName)) return true;
+    if (psExpressionDisplayed(text, items, index)) return !psPipelineEndsWithNull(text, occ.host.end);
     // Un operateur de chaine : la valeur entre dans la sortie.
     if (PS_STRING_BUILDERS.has(prev)) return true;
     // Argument d'un autre programme ou d'une cmdlet : la valeur est CONSOMMEE,
@@ -4018,13 +4305,17 @@ function psEnvIsDisplayed(text, index, items) {
 // Sous l'outil PowerShell seulement : `$env:NOM`, `[Environment]::Get…`, et les
 // verbes d'objet (Get-ItemProperty, Get-Item, Get-ChildItem, gci, gp, gi, dir,
 // ls) lus avec le lexer PowerShell (antislash litteral).
-function scanPsEnvText(text) {
+function scanPsEnvText(source) {
+  const text = psBlankComments(source);
   let m;
   // Les mots du texte, lus UNE fois : l'affichage d'une occurrence s'y lit.
   const psItems = psWordItems(text);
   // Les lectures vues par les verbes d'objet (boucle 3) : elles sont des
   // SOURCES pour le suivi de variable (une valeur rangee puis affichee).
   const taintSources = [];
+  // `<lecture> -match …` depose la valeur dans `$Matches` : la lecture n'est pas
+  // affichee, `$Matches` peut l'etre. Offset de l'operateur -> famille.
+  const matchOps = new Map();
   // 1. [Environment]::GetEnvironmentVariables(...) rend tout ;
   //    [Environment]::GetEnvironmentVariable('<NOM>') une seule valeur.
   PS_ENV_STATIC_RE.lastIndex = 0;
@@ -4047,6 +4338,7 @@ function scanPsEnvText(text) {
       // variable ou testee, elle passe.
       if (psEnvIsDisplayed(text, m.index, psItems)) return { hit: envHit("env-process"), doubtful: false };
       taintSources.push({ at: m.index, end: i + 1, kind: "process" });
+      psNoteMatch(text, i + 1, "process", matchOps);
       continue;
     }
     // Une valeur nommee : refusee quand elle est AFFICHEE (revue ai-01).
@@ -4055,6 +4347,7 @@ function scanPsEnvText(text) {
     }
     if (envLooksSecretName(operand.name)) {
       taintSources.push({ at: m.index, end: i + 1, kind: "named" });
+      psNoteMatch(text, i + 1, "named", matchOps);
     }
   }
   // 2. `$env:NOM` sur un nom qui ressemble a un secret : LIRE n'est pas
@@ -4064,7 +4357,8 @@ function scanPsEnvText(text) {
   //    autre programme, table de hachage).
   PS_ENV_VAR_RE.lastIndex = 0;
   while ((m = PS_ENV_VAR_RE.exec(text)) !== null) {
-    const raw = m[1] !== undefined ? m[1] : m[2];
+    // `${env:ProgramFiles(x86)}` : un nom litteral, pas un nom calcule.
+    const raw = (m[1] !== undefined ? m[1] : m[2]).replace(/\(x86\)$/i, "");
     PS_ENV_ASSIGN_RE.lastIndex = m.index + m[0].length;
     if (PS_ENV_ASSIGN_RE.test(text)) continue;
     // Un nom DYNAMIQUE (`${env:$n}`) : on ne sait pas ce qui est lu -- juge
@@ -4072,11 +4366,13 @@ function scanPsEnvText(text) {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(raw)) {
       if (psEnvIsDisplayed(text, m.index, psItems)) return { hit: envHit("env-process"), doubtful: false };
       taintSources.push({ at: m.index, end: m.index + m[0].length, kind: "process" });
+      psNoteMatch(text, m.index + m[0].length, "process", matchOps);
       continue;
     }
     if (!envLooksSecretName(raw)) continue;
     if (psEnvIsDisplayed(text, m.index, psItems)) return { hit: envHit("env-named"), doubtful: false };
     taintSources.push({ at: m.index, end: m.index + m[0].length, kind: "named" });
+    psNoteMatch(text, m.index + m[0].length, "named", matchOps);
   }
   // 3. Verbes d'objet sur le registre ou sur le lecteur Env:.
   // Budget de lecture des regions d'appel : une region est lue une fois, mais
@@ -4182,7 +4478,7 @@ function scanPsEnvText(text) {
   // Suivi de variable : une lecture RANGEE puis AFFICHEE (revue ai-01 du 31/12,
   // point 4). `$k = $env:SECRET` ne l'affiche pas -- mais `Write-Output $k` si.
   if (taintSources.length) {
-    const t = psTaintedDisplay(text, psItems, taintSources);
+    const t = psTaintedDisplay(text, psItems, taintSources, matchOps);
     if (t.hit) return t;
   }
   return { hit: null, doubtful: false };
@@ -4760,7 +5056,7 @@ function psOutputIsHeadersOnly(text, w, list, tainted, sources, state) {
 }
 
 // Le texte affiche-t-il une variable qui a recu une lecture ?
-function psTaintedDisplay(text, items, sources) {
+function psTaintedDisplay(text, items, sources, matchOps) {
   const occ = psVarOccurrences(text);
   if (occ.overflow) return { hit: envHit("env-process"), doubtful: false };
   const list = occ.list;
@@ -4775,7 +5071,7 @@ function psTaintedDisplay(text, items, sources) {
   const everCleanTop = new Set();
   const everKind = new Map();
   const pending = [];       // emplois rencontres avant toute ecriture de la clee
-  const state = { judged: 0, out: 0 };
+  const state = { judged: 0, out: 0, matchOps: matchOps || new Map() };
   let wi = 0;
   for (const o of list) {
     while (wi < writes.length && writes[wi].at < o.at) {
@@ -4795,27 +5091,56 @@ function psTaintedDisplay(text, items, sources) {
     }
     if (o.isWrite || o.inSingle) continue;
     if (o.isEnv && o.literal && envLooksSecretName(o.scope)) continue;  // la boucle 2 l'a juge
-    const kind = tainted.get(o.key);
+    const kind = o.key === "var:matches" ? psMatchesKind(text, o.at, state) : tainted.get(o.key);
     if (kind === undefined) { pending.push(o); continue; }
-    const r = psTaintJudge(text, o, kind, tainted, state);
+    const r = psTaintJudge(text, o, kind, state);
     if (r) return r;
   }
   for (const o of pending) {
     if (!everTainted.has(o.key) || everCleanTop.has(o.key)) continue;
-    const r = psTaintJudge(text, o, everKind.get(o.key), tainted, state);
+    const r = psTaintJudge(text, o, everKind.get(o.key), state);
     if (r) return r;
   }
   return { hit: null, doubtful: false };
 }
 
-// Un emploi d'une variable suivie : la valeur y est-elle affichee ?
-function psTaintJudge(text, o, kind, tainted, state) {
-  if (!psTaintCarries(text, o)) {
-    // `-match` depose la valeur dans `$Matches` : elle y est suivie aussi.
-    PS_TAINT_MATCH_AFTER.lastIndex = o.end;
-    if (PS_TAINT_MATCH_AFTER.test(text)) tainted.set("var:matches", kind);
-    return null;
+// Une lecture suivie de `-match` (parentheses fermantes et `.Trim()` compris) :
+// l'offset de l'operateur est note avec la famille de la lecture.
+const PS_MATCH_TAIL_RE = /(?:\s*\)|\s*\.\s*[A-Za-z_][A-Za-z0-9_]*\([^()]*\))*/y;
+function psNoteMatch(text, from, kind, ops) {
+  PS_MATCH_TAIL_RE.lastIndex = from;
+  const t = PS_MATCH_TAIL_RE.exec(text);
+  PS_TAINT_MATCH_AFTER.lastIndex = from + (t === null ? 0 : t[0].length);
+  const m = PS_TAINT_MATCH_AFTER.exec(text);
+  if (m !== null) ops.set(m.index + m[0].length, kind);
+}
+
+// `$Matches` a `at` porte-t-il une valeur suivie ? Le DERNIER `-match` qui
+// precede l'a rempli : une comparaison posterieure sur autre chose l'en vide.
+const PS_MATCH_OPERATOR_RE = /-[ic]?(?:not)?match\b/gi;
+function psMatchesKind(text, at, state) {
+  if (!state.matchOps.size) return undefined;
+  if (state.matchEnds === undefined) {
+    state.matchEnds = [];
+    PS_MATCH_OPERATOR_RE.lastIndex = 0;
+    let m;
+    while ((m = PS_MATCH_OPERATOR_RE.exec(text)) !== null) state.matchEnds.push(m.index + m[0].length);
   }
+  let lo = 0;
+  let hi = state.matchEnds.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (state.matchEnds[mid] <= at) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo === 0 ? undefined : state.matchOps.get(state.matchEnds[lo - 1]);
+}
+
+// Un emploi d'une variable suivie : la valeur y est-elle affichee ?
+function psTaintJudge(text, o, kind, state) {
+  // `-match` depose la valeur dans `$Matches` : elle y est suivie aussi.
+  psNoteMatch(text, o.end, kind, state.matchOps);
+  if (!psTaintCarries(text, o)) return null;
   if (state.judged >= PS_TAINT_MAX_JUDGE) return { hit: envHit("env-process"), doubtful: false };
   state.judged += 1;
   if (!psTaintDisplayed(text, o)) return null;
@@ -4904,6 +5229,9 @@ const BASH_DISPLAY_SINKS = new Set([
 ]);
 // Builtins qui rangent une affectation hors position de commande.
 const BASH_DECLARE_BUILTINS = new Set(["export", "declare", "local", "readonly", "typeset"]);
+// Mots de structure : l'affectation qui les suit ouvre une commande
+// (`do GH_TOKEN="$T" gh …`, `then K=$(…)`).
+const BASH_STRUCTURE_WORDS = new Set(["then", "do", "else", "elif", "if", "while", "until", "!"]);
 
 // Le mot k est-il une AFFECTATION (`X=…`, `export X=…`) ? Un mot CITE ne
 // l'est jamais : `"x=$(printenv X)"` est un argument (`echo "x=$(…)"` affiche).
@@ -4914,8 +5242,11 @@ function bashIsAssignmentWord(words, k) {
   if (w.cmdPos) return true;
   const floor = Math.max(0, k - BASH_LOOKBACK_MAX);
   for (let i = k - 1; i >= floor; i -= 1) {
-    if (words[i].cmdPos) return BASH_DECLARE_BUILTINS.has(dockerBaseName(words[i].value));
-    if (words[i].value.charAt(0) === "-") continue;
+    if (words[i].cmdPos) {
+      return BASH_STRUCTURE_WORDS.has(words[i].value) || BASH_DECLARE_BUILTINS.has(dockerBaseName(words[i].value)) ||
+        /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i].value);
+    }
+    if (words[i].value.charAt(0) === "-" || BASH_STRUCTURE_WORDS.has(words[i].value)) continue;
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i].value)) continue;
     return false;
   }
@@ -4999,6 +5330,50 @@ function envCommandFollowsSubstitution(text, st) {
   return false;
 }
 
+// La sortie de l'etage s part-elle dans un programme qui CONSOMME la valeur ?
+// Une empreinte, un compte (`wc`, `grep -c`, `grep -q`) ou une ouverture de
+// session (`gh auth login --with-token`, `docker login --password-stdin`)
+// ne la rendent pas. Entre les deux, des filtres d'une liste fermee ; tout autre
+// programme (`tee`, `xargs`, `cat`, un script) la laisse sortir : refus.
+const BASH_DIGEST_PROGRAMS = new Set([
+  "md5sum", "sha1sum", "sha224sum", "sha256sum", "sha384sum", "sha512sum", "shasum", "b2sum", "cksum", "wc",
+]);
+const BASH_PIPE_FILTERS = new Set(["tr", "cut", "head", "tail"]);
+function bashPipeKeepsValue(text, words, stages, s) {
+  if (s < 0 || envStageHasFileRedirect(text, words, stages[s])) return false;
+  for (let k = s + 1; k < stages.length; k += 1) {
+    const st = stages[k];
+    if (!st.words.length) return false;
+    const at = st.words[0].idx;
+    if (at === 0) return false;
+    const gap = text.slice(words[at - 1].end, words[at].start).replace(DOCKER_GAP_REDIR_RE, "").replace(/\s+/g, "");
+    if (gap !== "|" && gap !== "|&") return false;
+    const args = st.words.map((it) => String(it.w.value));
+    const prog = dockerBaseName(args[0]);
+    if (BASH_DIGEST_PROGRAMS.has(prog)) return true;
+    if (prog === "openssl") return args[1] === "dgst";
+    if (prog === "gh") return args[1] === "auth" || args[1] === "secret";
+    if (prog === "docker" || prog === "podman") return args[1] === "login";
+    if (ENV_GREP_PROGRAMS.has(prog)) {
+      return args.some((a) => /^(?:-[A-Za-z]*[cq][A-Za-z]*|--count|--quiet|--silent)$/.test(a));
+    }
+    if (!BASH_PIPE_FILTERS.has(prog) || envStageHasFileRedirect(text, words, st)) return false;
+  }
+  return false;
+}
+
+// Un interprete AFFICHE ce qu'on lui passe quand son code est dans la commande
+// (`python -c 'print(…)' "$K"`, `node -e …`) ; un SCRIPT le recoit.
+const BASH_INTERPRETERS = new Set(["python", "python3", "node", "ruby", "perl", "php"]);
+function bashRunsScript(words, idx, h) {
+  for (let i = idx + 1; i < h; i += 1) {
+    const v = words[i].value;
+    if (/^-(?:[A-Za-z]*[cepr]|-eval|-print)$/.test(v)) return false;
+    if (/\.(?:py|js|mjs|cjs|ts|rb|pl|php)$/i.test(v)) return true;
+  }
+  return false;
+}
+
 // Mot qui contient l'offset `at` ; -1 hors de tout mot.
 function bashWordAt(words, at) {
   let lo = 0;
@@ -5023,6 +5398,20 @@ function bashWordBefore(words, at) {
   return lo - 1 >= 0 && words[lo - 1].end <= at ? lo - 1 : -1;
 }
 
+// Dans un corps de here-document releve par bashWorkInfo (`masked`), la valeur
+// ecrite a l'offset `at` arrive a son LECTEUR : `cat` la montre, un autre
+// programme la lit. null hors de ces corps.
+function bashMaskedReaderUse(words, masked, at) {
+  for (const b of masked || []) {
+    if (at < b.start || at >= b.end) continue;
+    const r = bashWordBefore(words, b.op);
+    const cmd = r < 0 ? -1 : bashConsumerIndex(words, r);
+    const read = cmd >= 0 && !BASH_DISPLAY_SINKS.has(dockerBaseName(words[cmd].value));
+    return { displayed: !read, names: [] };
+  }
+  return null;
+}
+
 // La valeur lue par `printenv NOM` (etage s, mot t) est-elle AFFICHEE ? Hors
 // substitution, elle part sur la sortie standard de l'etage : oui -- sauf dans
 // le vide (`> /dev/null`). Dans une substitution, le mot-hote decide
@@ -5030,12 +5419,30 @@ function bashWordBefore(words, at) {
 // (`for K in $(…)`) ou un `read`, elle est une SOURCE ; passee a un autre
 // programme, elle est lue ; un puits (echo, printf…) la montre, et rien ne la
 // consomme quand la valeur se retrouve en position de commande.
-function bashEnvReadUse(text, words, stages, s, t) {
+// Dans un corps de here-document (`masked`), la sortie arrive a son LECTEUR ;
+// dans une substitution citee, au mot qui la porte (bashUseAt).
+function bashEnvReadUse(text, words, stages, s, t, masked) {
+  const none = { displayed: false, names: [] };
   const item = stages[s].words[t];
-  if (bashCaptureHost(text, words, item.idx) < 0) {
-    if (envStageStdoutDiscarded(text, words, stages, s)) return { displayed: false, names: [] };
-    return { displayed: true, names: [] };
+  if (envStageStdoutDiscarded(text, words, stages, s) || bashPipeKeepsValue(text, words, stages, s)) return none;
+  const reader = bashMaskedReaderUse(words, masked, item.w.start);
+  if (reader) return reader;
+  const bodies = bashQuotedBodies(text);
+  const b = bashInnermostBody(bodies, item.w.start);
+  if (b !== null) {
+    // Relu dans son corps : les guillemets y sont apparies.
+    const body = text.slice(b.start, b.end);
+    const bw = bashWords(body, null);
+    const bi = bashWordAt(bw, item.w.start - b.start);
+    const bs = dockerStages(body, bw);
+    if (bi >= 0 && bashCaptureHost(body, bw, bi) >= 0) {
+      const inner = bashValueUse(body, bw, bs, bi, "direct");
+      return inner.displayed ? bashUseAt(text, words, stages, bodies, b.at, "direct") : none;
+    }
+    if (bi >= 0 && bashPipeKeepsValue(body, bw, bs, envStageOfWord(bs, bi))) return none;
+    return bashUseAt(text, words, stages, bodies, b.at, "direct");
   }
+  if (bashCaptureHost(text, words, item.idx) < 0) return { displayed: true, names: [] };
   return bashValueUse(text, words, stages, item.idx, "direct");
 }
 
@@ -5050,12 +5457,14 @@ function bashNestedIsNamedRead(body) {
 // qui la porte decide (bashValueUse) -- un puits (echo, printf…) la montre,
 // une affectation (`X="$(…)"`) la range, un autre programme la lit.
 // `at` = position du corps dans le texte (-1 : cherche une fois).
-function bashNestedUse(text, words, stages, body, at) {
+function bashNestedUse(text, words, stages, body, at, masked) {
   if (at === -1) at = text.indexOf(body);
   if (at === -1) return { displayed: true, names: [] };
-  const hostIdx = bashWordAt(words, at);
-  if (hostIdx === -1) return { displayed: true, names: [] };
-  return bashValueUse(text, words, stages, hostIdx, "direct");
+  // La sortie du corps arrive la ou s'ouvre la substitution.
+  const open = text[at - 1] === "(" ? at - 2 : at - 1;
+  const reader = bashMaskedReaderUse(words, masked, at);
+  if (reader) return reader;
+  return bashUseAt(text, words, stages, bashQuotedBodies(text), Math.max(0, open), "direct");
 }
 
 // --- Projection « noms seuls » apres un `env` / `printenv` nu -----------------
@@ -5267,30 +5676,60 @@ function bashStageCaptureHost(text, words, stages, s) {
   return bashCaptureHost(text, words, first.idx);
 }
 
-// Corps de substitution (`$(…)`, accents graves) portes par le mot w :
-// liste des { start, end } en coordonnees absolues. Une simple quotation du
-// mot est sautee (rien n'y est expande pour ce shell).
-function bashWordBodies(text, w) {
+// Corps des substitutions (`$(…)`, accents graves) ouvertes entre GUILLEMETS
+// DOUBLES, en coordonnees absolues : { at, start, end }. Lus sur le texte et non
+// sur les mots : dans `echo "$(curl -H "k: $K" …)"` les guillemets s'imbriquent,
+// et un decoupage en mots s'arrete au deuxieme. Celles qui sont ouvertes hors
+// guillemets sont lues par les mots (bashCaptureHost). Le dernier texte lu est
+// garde : chaque lecture d'un meme texte la redemande.
+let bashQuotedBodiesOf = { text: null, bodies: null };
+function bashQuotedBodies(text) {
+  if (bashQuotedBodiesOf.text !== text) bashQuotedBodiesOf = { text: text, bodies: bashReadQuotedBodies(text) };
+  return bashQuotedBodiesOf.bodies;
+}
+function bashReadQuotedBodies(text) {
   const out = [];
-  let p = w.start;
-  while (p < w.end) {
-    const c = text[p];
-    if (c === "\\") { p += 2; continue; }
-    if (c === "'") {
-      const q = text.indexOf("'", p + 1);
-      if (q < 0 || q >= w.end) break;
-      p = q + 1;
+  const n = text.length;
+  // Un cadre par contexte ouvert : "q" (guillemets doubles), "(" ou "`".
+  const stack = [];
+  const top = () => (stack.length ? stack[stack.length - 1].c : "");
+  const close = (i) => {
+    const f = stack.pop();
+    if (f.quoted) out.push({ at: f.at, start: f.start, end: i });
+  };
+  let i = 0;
+  while (i < n) {
+    const c = text[i];
+    const inQuotes = top() === "q";
+    if (c === "\\") { i += 2; continue; }
+    if (c === '"') {
+      if (inQuotes) stack.pop();
+      else stack.push({ c: "q" });
+    } else if (c === "$" && text[i + 1] === "(") {
+      stack.push({ c: "(", quoted: inQuotes, at: i, start: i + 2 });
+      i += 2;
       continue;
+    } else if (c === "`") {
+      if (top() === "`") close(i);
+      else if (inQuotes && stack.length > 1 && stack[stack.length - 2].c === "`") return out; // illisible
+      else stack.push({ c: "`", quoted: inQuotes, at: i, start: i + 1 });
+    } else if (!inQuotes) {
+      if (c === "'") {
+        const e = text.indexOf("'", i + 1);
+        if (e < 0) return out;
+        i = e + 1;
+        continue;
+      }
+      if (c === "#" && (i === 0 || /[\s;(|&]/.test(text[i - 1]))) {
+        const e = text.indexOf("\n", i);
+        if (e < 0) return out;
+        i = e;
+        continue;
+      }
+      if (c === "(") stack.push({ c: "(" });
+      else if (c === ")" && top() === "(") close(i);
     }
-    if (c === "`" || (c === "$" && text[p + 1] === "(")) {
-      const open = c === "`" ? p : p + 1;
-      const close = c === "`" ? bashCloseBacktick(text, p) : bashCloseParen(text, p + 1);
-      if (close < 0 || close >= w.end) { p = open + 1; continue; }
-      out.push({ start: open + 1, end: close });
-      p = open + 1;
-      continue;
-    }
-    p += 1;
+    i += 1;
   }
   return out;
 }
@@ -5299,7 +5738,7 @@ function bashWordBodies(text, w) {
 function bashInnermostBody(bodies, at) {
   let best = null;
   for (const b of bodies) {
-    if (at > b.start && at < b.end && (!best || b.start > best.start)) best = b;
+    if (at >= b.start && at < b.end && (!best || b.start > best.start)) best = b;
   }
   return best;
 }
@@ -5319,7 +5758,8 @@ function bashValueUse(text, words, stages, h, mode, depth) {
   const s = envStageOfWord(stages, target.idx);
   if (s >= 0 && envStageStdoutDiscarded(text, words, stages, s)) return { displayed: false, names: [] };
   const base = dockerBaseName(words[target.idx].value);
-  if (BASH_DISPLAY_SINKS.has(base)) {
+  if (BASH_DISPLAY_SINKS.has(base) && !(BASH_INTERPRETERS.has(base) && bashRunsScript(words, target.idx, h))) {
+    if (bashPipeKeepsValue(text, words, stages, s)) return { displayed: false, names: [] };
     // La sortie du puits part-elle dans une substitution `$( … )` ? Le mot-hote
     // decide alors (`H=$(echo "$K")` : rangee dans H, pas affichee).
     const host = s >= 0 ? bashStageCaptureHost(text, words, stages, s) : -1;
@@ -5338,6 +5778,29 @@ function bashValueUse(text, words, stages, h, mode, depth) {
     names: bashStoreNames(words, target.idx, h),
     at: words[target.idx].start,
   };
+}
+
+// La valeur presente a l'offset `at` est-elle AFFICHEE ? De proche en proche :
+// le programme du corps de substitution le plus interne la juge ; s'il la montre,
+// sa sortie arrive au mot qui porte la substitution (`H="$(printf 'a: %s' "$K")"`
+// : rangee dans H ; `echo "sha=$(printf %s "$K" | sha256sum)"` : une empreinte).
+// Rend le verdict de bashValueUse ; `body` : le corps a relire (`rescan`).
+function bashUseAt(text, words, stages, bodies, at, mode) {
+  for (let hop = 0; hop < 8; hop += 1) {
+    const b = bashInnermostBody(bodies, at);
+    if (b === null) break;
+    const body = text.slice(b.start, b.end);
+    const bw = bashWords(body, null);
+    const bi = bashWordAt(bw, at - b.start);
+    const inner = bi < 0
+      ? { displayed: true }
+      : bashValueUse(body, bw, dockerStages(body, bw), bi, mode, 0);
+    // Un nom range dans ce sous-shell n'en sort pas.
+    if (!inner.displayed) return { displayed: false, rescan: inner.rescan, body: b, names: [] };
+    at = b.at;
+  }
+  const h = bashWordAt(words, at);
+  return h < 0 ? { displayed: true, names: [] } : bashValueUse(text, words, stages, h, mode, 0);
 }
 
 // Les expansions `$NOM` / `${NOM…}` d'un intervalle du texte, y compris
@@ -5408,6 +5871,7 @@ function bashStoredSweep(text, words, stages, stores, masked) {
   const live = new Map();
   const storeAt = new Map();
   for (const s of stores) {
+    if (s.at < 0) { live.set(s.name, s.at); continue; }   // l'environnement du processus
     if (!storeAt.has(s.at)) storeAt.set(s.at, []);
     storeAt.get(s.at).push(s);
   }
@@ -5425,6 +5889,7 @@ function bashStoredSweep(text, words, stages, stores, masked) {
   let judged = 0;
   let rescans = 0;
   let comment = false;
+  let bodies = null;                  // lus une fois, au premier usage juge
   // Relit le texte avec la lecture canonique a la place de l'usage : un
   // interprete recoit la valeur, son corps decide (regles existantes).
   const rescan = (source, at, end) => {
@@ -5461,7 +5926,7 @@ function bashStoredSweep(text, words, stages, stores, masked) {
       // Une affectation n'affiche rien ; elle transporte la valeur ou la remplace.
       let carries = am[2] === "+=" && live.has(am[1]);
       for (const u of bashUsesIn(text, w.start + am[0].length, w.end)) {
-        if (!bashUseCarries(u)) continue;
+        if (!bashUseCarries(u) || bashSingleQuoted(text, w.start, u.at)) continue;
         const src = live.get(u.name);
         if (src !== undefined && src < u.at) { carries = true; break; }
       }
@@ -5478,7 +5943,6 @@ function bashStoredSweep(text, words, stages, stores, masked) {
       continue;
     }
     if (text.slice(w.start, w.end).indexOf("$") === -1) continue;
-    let bodies = null;
     for (const u of bashUsesIn(text, w.start, w.end)) {
       const src = live.get(u.name);
       if (src === undefined || src >= u.at || !bashUseCarries(u)) continue;
@@ -5504,25 +5968,13 @@ function bashStoredSweep(text, words, stages, stores, masked) {
       // juge par le programme du corps (`echo "pose: $([ -n "$K" ] && echo oui)"`
       // : la valeur y est seulement testee ; un nom range dans ce sous-shell
       // n'en sort pas).
-      if (bodies === null) bodies = bashWordBodies(text, w);
-      const b = bashInnermostBody(bodies, u.at);
-      if (b) {
-        const body = text.slice(b.start, b.end);
-        const bw = bashWords(body, null);
-        const bi = bashWordAt(bw, u.at - b.start);
-        const inner = bi < 0
-          ? { displayed: true }
-          : bashValueUse(body, bw, dockerStages(body, bw), bi, "stored", 0);
-        if (inner.rescan) {
-          const hit = envHitOf(rescan(body, u.at - b.start, u.end - b.start));
-          if (hit) return hit;
-          continue;
-        }
-        if (!inner.displayed) continue;
-      }
-      const use = bashValueUse(text, words, stages, i, "stored", 0);
+      if (bodies === null) bodies = bashQuotedBodies(text);
+      const use = bashUseAt(text, words, stages, bodies, u.at, "stored");
       if (use.rescan) {
-        const hit = rescanAt(u, i);
+        const b = use.body;
+        const hit = b
+          ? envHitOf(rescan(text.slice(b.start, b.end), u.at - b.start, u.end - b.start))
+          : rescanAt(u, i);
         if (hit) return hit;
         continue;
       }
@@ -5759,7 +6211,7 @@ const HD_NON_SHELL_READERS = new Set([
   "py", "nodejs", "deno", "bun", "ruby", "php", "perl", "psql", "mysql", "sqlite3", "sqlite",
   "gh", "git", "jq", "yq", "cat", "tee", "patch", "diff", "make", "cmake", "cargo", "rustc",
   "go", "java", "dotnet", "rscript", "julia", "lua", "tclsh", "awk", "sed", "sort", "uniq",
-  "wc", "tr", "base64", "xxd", "openssl", "aws", "az", "gcloud", "kubectl", "helm",
+  "wc", "tr", "base64", "xxd", "openssl", "curl", "aws", "az", "gcloud", "kubectl", "helm",
   "terraform", "npm", "npx", "pip", "pip3", "uv", "poetry", "swift", "runghc", "clang", "gcc",
   "pandoc", "gpg", "redis-cli", "sqlcmd", "bq",
 ]);
@@ -5796,8 +6248,8 @@ function hdLineNamesShell(line) {
 }
 
 // `keepExpansions` : dans un corps dont le delimiteur n'est PAS cite, le shell
-// expande `$NOM` / `${NOM…}` pour tout lecteur -- ces expansions restent donc
-// lisibles (le suivi des valeurs rangees les juge, revue ai-01 du 31/12) ; le
+// expande `$NOM` / `${NOM…}` et execute `$(…)` pour tout lecteur -- ils restent
+// donc lisibles (le suivi des valeurs rangees les juge, revue ai-01 du 31/12) ; le
 // reste du corps est masque. Un delimiteur cite (simple, double, antislash)
 // garde un corps litteral : tout est masque. `masked` : reçoit les corps
 // masques [{ start, end, op }] (`op` : offset du `<<`).
@@ -5838,6 +6290,11 @@ function maskNonShellHeredocs(text, keepExpansions, masked) {
               const m = /^[A-Za-z_][A-Za-z0-9_]*|^\{[^}\n]*\}/.exec(text.slice(i + 1, i + 65));
               if (m) { i += 1 + m[0].length; continue; }
             }
+            // `$(…)` et `…` y sont EXECUTES : leur corps reste lisible aussi.
+            if (expand && (c === "`" || (c === "$" && text[i + 1] === "("))) {
+              const close = c === "`" ? bashCloseBacktick(text, i) : bashCloseParen(text, i + 1);
+              if (close > i && close < body.end) { i = close + 1; continue; }
+            }
             chars[i] = " ";
             i += 1;
           }
@@ -5855,7 +6312,7 @@ function maskNonShellHeredocs(text, keepExpansions, masked) {
 // d'un lecteur non shell masques (expansions conservees).
 function bashWorkInfo(text) {
   const masked = [];
-  return { work: maskNonShellHeredocs(joinContinuations(text).joined, true, masked), masked: masked };
+  return { work: maskNonShellHeredocs(joinContinuations(text, true).joined, true, masked), masked: masked };
 }
 
 // Le mot `env` ou `printenv` (frontiere de mot) : sans lui, rien a lire ici.
@@ -5939,6 +6396,8 @@ function hostEnvStageScan(text, tool, info) {
       }
       for (const n of names) {
         if (n.indexOf("$") !== -1 || n.indexOf("`") !== -1) {
+          // Un nom calcule : sa longueur ou son empreinte ne le montrent pas.
+          if (bashPipeKeepsValue(work, words, stages, s)) continue;
           out.hit = envHit("env-process");
           return out;
         }
@@ -5947,7 +6406,7 @@ function hostEnvStageScan(text, tool, info) {
           // d'un nom de secret est refusee quand elle SORT ; rangee par une
           // affectation, une boucle ou un `read`, jetee dans le vide, ou passee
           // a un autre programme, elle passe (un vrai fichier la garde : refuse).
-          const use = bashEnvReadUse(work, words, stages, s, t);
+          const use = bashEnvReadUse(work, words, stages, s, t, info.masked);
           if (!use.displayed) {
             for (const v of use.names || []) out.stores.push({ name: v, at: use.at });
             continue;
@@ -5961,9 +6420,35 @@ function hostEnvStageScan(text, tool, info) {
   return out;
 }
 
+// Sous Bash, `"$X_TOKEN"` lit l'environnement du processus sans passer par
+// `env` ni `printenv` : la meme SOURCE, posee avant le premier mot (`at` : -1).
+// Un nom en MAJUSCULES seulement (une variable locale `key`, `token` n'est pas
+// l'environnement) ; un nom que le texte remplit lui-meme (`for KEY in …`,
+// `read KEY`) n'en est pas une ; une affectation propre l'efface dans le suivi.
+// Un nom qui designe un fichier, un compte ou un plafond (`…_TOKEN_FILE`,
+// `MAX_TOKENS`, `…_TOKEN_BUDGET`) ne porte pas de secret.
+const BASH_ENV_USE_RE = /\$\{?([A-Z][A-Z0-9_]*)/g;
+const BASH_ENV_NOT_VALUE_RE = /(?:_(?:FILE|FILES|PATH|DIR|VAULT|ID|IDS|NAME|NAMES|COUNT|LEN|LENGTH|LIMIT|BUDGET|TYPE|VERSION)|TOKENS)$/;
+function bashEnvironmentReads(text) {
+  const names = new Set();
+  BASH_ENV_USE_RE.lastIndex = 0;
+  let m;
+  while ((m = BASH_ENV_USE_RE.exec(text)) !== null) {
+    if (!names.has(m[1]) && !BASH_ENV_NOT_VALUE_RE.test(m[1]) && envLooksSecretName(m[1])) names.add(m[1]);
+  }
+  const out = [];
+  for (const n of names) {
+    const bound = new RegExp("\\b(?:for|select)\\s+" + n + "\\b|\\b(?:read|mapfile|readarray)\\b[^\\n;|&]*\\b" + n + "\\b");
+    if (!bound.test(text)) out.push({ name: n, at: -1 });
+  }
+  return out;
+}
+
 function scanHostEnvProgram(text, tool, d) {
-  const info = HOST_ENV_WORD_RE.test(text) ? bashWorkInfo(text) : null;
+  const reads = tool === "Bash" && !(d || 0) && !bashStoredBusy ? bashEnvironmentReads(text) : [];
+  const info = reads.length || HOST_ENV_WORD_RE.test(text) ? bashWorkInfo(text) : null;
   const own = hostEnvStageScan(text, tool, info);
+  for (const r of reads) own.stores.push(r);
   if (own.hit) return { hit: own.hit, doubtful: false };
   let doubtful = own.doubtful;
   if (tool !== "Bash" || !info) return { hit: null, doubtful: doubtful };
@@ -5987,7 +6472,7 @@ function scanHostEnvProgram(text, tool, d) {
       // LIRE n'est pas AFFICHER (revue ai-01 du 31/12, point 4) : une lecture
       // NOMMEE (`"$(printenv NOM)"`) rangee ou passee a un programme passe.
       if (bashNestedIsNamedRead(nested[k])) {
-        const use = bashNestedUse(work, words, stages, nested[k], nestedAt[k]);
+        const use = bashNestedUse(work, words, stages, nested[k], nestedAt[k], info.masked);
         if (!use.displayed) {
           for (const v of use.names || []) stores.push({ name: v, at: use.at });
           continue;
@@ -11376,14 +11861,17 @@ function blockMessage(hit) {
       lines.push("  Get-ChildItem Env: -Name                 # PowerShell : les NOMS seuls, aucune valeur");
       lines.push("  env | cut -s -d= -f1                     # bash : les NOMS seuls");
       lines.push("  printenv <NOM>   /   $env:<NOM>          # une seule variable, nom sans secret");
+    } else if (hit.kind === "env-named") {
+      lines.push("Sa presence ou sa longueur suffisent, sans la valeur :");
+      lines.push("  echo \"${<NOM>:+definie}\" \"${#<NOM>}\"      # bash ; ${<NOM>:-absente} AFFICHE la valeur quand elle existe");
+      lines.push("  Test-Path Env:<NOM>  ;  \"$($env:<NOM>.Length)\"     # PowerShell");
+      lines.push("  Get-ChildItem Env:<PREFIXE>* | ForEach-Object { \"$($_.Name) len=$($_.Value.Length)\" }   # tout un prefixe");
+      lines.push("  (Get-ItemProperty HKCU:\\Environment).PSObject.Properties.Name   # registre : les NOMS seuls");
+      lines.push("Comparer deux valeurs : printf %s \"$<NOM>\" | sha256sum. La passer a un programme n'est pas refuse.");
     } else {
       lines.push("  (Get-ItemProperty HKCU:\\Environment).PSObject.Properties.Name   # les NOMS seuls, aucune valeur");
       lines.push("  Get-ItemProperty HKCU:\\Environment -Name <NOM>           # une seule variable, nom sans secret");
       lines.push("  idem sur HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment pour la machine");
-      if (hit.kind === "env-named") {
-        lines.push("Un nom qui ressemble a un secret (KEY, TOKEN, SECRET, PASSWORD, ...) ne se lit pas ainsi :");
-        lines.push("  sa presence se teste sans valeur :   Test-Path Env:<NOM>");
-      }
     }
     return lines.join("\n") + "\n";
   }
