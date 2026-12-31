@@ -8937,6 +8937,170 @@ for (const [name, command] of P5912_SH) {
   pass("#5912 Bash : " + name, "Bash", { command });
 }
 
+// --- #5912, revue ai-01 du 31/12 (rx#6013) : les cinq points ---
+//
+// 1) le corps d'un here-document lu par un interprete non shell (python, node,
+//    cat > fichier) n'est pas du shell ; un corps lu par un shell (bash, sh,
+//    `cat <<EOF | bash`) reste scanne ;
+// 2) la continuation apres `env VAR=1 \` est reassemblee avant le scan ;
+// 3) les projections « noms seuls » (cut -f1, sed 's/=.*//', grep -c, grep -o
+//    d'un nom, awk '{print $1}') passent ; une valeur, elle, est refusee ;
+// 4) « lire n'est pas afficher » : une condition, un cast, une affectation, un
+//    en-tete HTTP et un tableau de hachage passent ; l'affichage (Write-Host,
+//    Out-File, substitution de chaine, format) est refuse ;
+// 5) les formes de noms (`.Name`, `.Keys`, `.Property`) et de valeur nommee sans
+//    secret (`.GetValue('Path')`) passent.
+
+const D5912R_PS = [
+  ["Write-Host $env:X_KEY", "Write-Host $env:X_KEY"],
+  ["$env:X_KEY nu", "$env:X_KEY"],
+  ["Get-ChildItem Env: | Where-Object Name", "Get-ChildItem Env: | Where-Object { $_.Name -match 'FOO' }"],
+  ["Get-ChildItem Env: | ForEach-Object Name=Value", 'Get-ChildItem Env: | ForEach-Object { "$($_.Name)=$($_.Value)" }'],
+  ["$env:X_KEY | Out-File", "$env:X_KEY | Out-File out.txt"],
+  ["$env:X_KEY | Select-Object -First 1", "$env:X_KEY | Select-Object -First 1"],
+  ["[Environment]::GetEnvironmentVariable('X_KEY')", "[Environment]::GetEnvironmentVariable('X_KEY')"],
+  ["(Get-Item cle).GetValue('X_KEY')", "(Get-Item " + ENVKEY + ").GetValue('X_KEY')"],
+  ["Get-Content Env:X_KEY | Set-Content", "Get-Content Env:X_KEY | Set-Content out.txt"],
+  ["Get-ItemProperty cle X_KEY (nom en position)", "Get-ItemProperty " + ENVKEY + " X_KEY"],
+  ['Write-Host "token=$env:X_KEY"', 'Write-Host "token=$env:X_KEY"'],
+  ["@{ Token = $env:X_KEY }", "@{ Token = $env:X_KEY }"],
+  ["@{Token=$env:X_KEY} colle", "@{Token=$env:X_KEY}"],
+  ["[pscustomobject]@{ Token = $env:X_KEY }", "[pscustomobject]@{ Token = $env:X_KEY }"],
+  ['"{0}" -f $env:X_KEY', '"{0}" -f $env:X_KEY'],
+  ["[string]$env:X_KEY", "[string]$env:X_KEY"],
+  ['"$($env:X_KEY)"', '"$($env:X_KEY)"'],
+  ["echo --header=$env:X_KEY", "echo --header=$env:X_KEY"],
+  ['Write-Host "Bearer $($env:X_KEY)" | Out-File', 'Write-Host "Bearer $($env:X_KEY)" | Out-File o.txt'],
+];
+for (const [name, command] of D5912R_PS) {
+  deny("#5912 R PowerShell : " + name, "PowerShell", { command });
+}
+
+const P5912R_PS = [
+  ["if (-not $env:GH_TOKEN)", "if (-not $env:GH_TOKEN) { throw 'no token' }"],
+  ["[bool]$env:X_KEY", "[bool]$env:X_KEY"],
+  ["$x = $env:X_KEY", "$x = $env:X_KEY"],
+  ['curl -H "Authorization: Bearer $env:X_KEY"', 'curl -H "Authorization: Bearer $env:X_KEY" https://x'],
+  ["(Get-ChildItem Env:).Name", "(Get-ChildItem Env:).Name"],
+  ["Get-ChildItem Env: | Select-Object -ExpandProperty Name", "Get-ChildItem Env: | Select-Object -ExpandProperty Name"],
+  ["[Environment]::GetEnvironmentVariables('User').Keys", "[Environment]::GetEnvironmentVariables('User').Keys"],
+  ["(Get-Item cle).Property", "(Get-Item " + ENVKEY + ").Property"],
+  ["(Get-Item cle).GetValueKind('Path')", "(Get-Item " + ENVKEY + ").GetValueKind('Path')"],
+  ["(Get-Item cle).GetValue('Path')", "(Get-Item " + ENVKEY + ").GetValue('Path')"],
+  ["(Get-Item Env:).Property | Where-Object", "(Get-Item Env:).Property | Where-Object { $_ -match 'KEY' }"],
+  ["if ($env:X_KEY -eq $env:Y_KEY)", "if ($env:X_KEY -eq $env:Y_KEY) { 'same' }"],
+  ['$h = @{ Authorization = "Bearer $env:X_KEY" }', '$h = @{ Authorization = "Bearer $env:X_KEY" }'],
+  ["if ([Environment]::GetEnvironmentVariable('X_KEY'))", "if ([Environment]::GetEnvironmentVariable('X_KEY')) { 'set' }"],
+  ["$v = Get-Item Env:X_KEY", "$v = Get-Item Env:X_KEY"],
+  ["if (Get-Content Env:X_KEY)", "if (Get-Content Env:X_KEY) { 'set' }"],
+  ["Get-ItemPropertyValue cle Path", "Get-ItemPropertyValue " + ENVKEY + " Path"],
+  ["$p = (Get-Item cle).GetValue('X_KEY')", "$p = (Get-Item " + ENVKEY + ").GetValue('X_KEY')"],
+  ["$env:X_KEY | Out-Null", '$env:X_KEY | Out-Null; Write-Host "x"'],
+  ["if ($env:X_KEY) { Write-Host 'set' }", "if ($env:X_KEY) { Write-Host 'set' }"],
+  ["Invoke-RestMethod -Headers", 'Invoke-RestMethod -Headers @{ Authorization = "Bearer $env:X_KEY" }'],
+  ['$x = "{0}" -f $env:X_KEY', '$x = "{0}" -f $env:X_KEY'],
+  ["$t=[Environment]::GetEnvironmentVariable('X_KEY')", "$t=[Environment]::GetEnvironmentVariable('X_KEY')"],
+  ["if([Environment]::GetEnvironmentVariable('X_KEY'))", "if([Environment]::GetEnvironmentVariable('X_KEY')){ 'set' }"],
+  ["if ([string]::IsNullOrEmpty($env:GH_TOKEN))", "if ([string]::IsNullOrEmpty($env:GH_TOKEN)) { 'unset' }"],
+  ["Set-Item Env:X_KEY $env:Y_KEY", "Set-Item Env:X_KEY $env:Y_KEY"],
+  ["$env:A_KEY=$env:X_KEY", "$env:A_KEY=$env:X_KEY"],
+  ["-not $env:X_KEY", "-not $env:X_KEY"],
+];
+for (const [name, command] of P5912R_PS) {
+  pass("#5912 R PowerShell : " + name, "PowerShell", { command });
+}
+
+const D5912R_SH = [
+  ["bash <<EOF env", "bash <<'EOF'\nenv\nEOF"],
+  ['echo "token=$(printenv GH_TOKEN)"', 'echo "token=$(printenv GH_TOKEN)"'],
+  ["env | grep -i TOKEN | head -20", "env | grep -i TOKEN | head -20"],
+  ["env | grep -i TOKEN | sed masque | head -30", "env | grep -i TOKEN | sed 's/=.*KEY.*/=<masked>/' | head -30"],
+  ["env | awk '{print $2}'", "env | awk -F= '{print $2}'"],
+  ["env | python -c", 'env | python -c "import sys\nfor l in sys.stdin: print(l.split(\'=\')[0])"'],
+  ["printenv | grep -o '^TOKEN=.*'", "printenv | grep -o '^TOKEN=.*'"],
+  ["env | grep TOKEN | cut -c1-99", "env | grep TOKEN | cut -c1-99"],
+  ["env | grep TOKEN | tee out.txt", "env | grep TOKEN | tee out.txt"],
+  ['echo "$(printenv GH_TOKEN | cut -c1-4)"', 'echo "$(printenv GH_TOKEN | cut -c1-4)"'],
+  ["X=$(env)", "X=$(env)"],
+  ["printenv GH_TOKEN > fichier", "printenv GH_TOKEN > /tmp/t.txt"],
+  ["printenv GH_TOKEN >> fichier", "printenv GH_TOKEN >> /tmp/t.txt"],
+  ["printenv GH_TOKEN 2>/dev/null (stdout affiche)", "printenv GH_TOKEN 2>/dev/null"],
+  ["env | tee fichier | cut -d= -f1", "env | tee /tmp/e.txt | cut -d= -f1"],
+  ["env > fichier", "env > /tmp/e.txt"],
+  ["printenv | awk '{print $NF}'", "printenv | awk -F= '{print $NF}'"],
+  ["env | cut -d ' ' -f1", "env | cut -d ' ' -f1"],
+  ["env | cut -d= -f1,2", "env | cut -d= -f1,2"],
+  ["env | cut -d= -f2", "env | cut -d= -f2"],
+  ["env | sed backref", "env | sed -E 's/(KEY=).*/" + BS + "1<masked>/'"],
+  ["env | sed '&'", "env | sed 's/=.*/=&/'"],
+  ["env | sed 's/=[^=]*$//'", "env | sed 's/=[^=]*$//'"],
+  ["env | sed -n 'p; s/=.*//'", "env | sed -n 'p; s/=.*//'"],
+  ["env | grep -o 'TOKE.=$'", "env | grep -o '^TOKE.=$'"],
+  ["env | grep -o '\\w+=$'", "env | grep -o '^" + BS + "w+=$'"],
+  ["env | grep TOKEN > m.txt | cut", "env | grep TOKEN > m.txt | cut -d= -f1"],
+  ["env | awk '{print $1; print $2}'", "env | awk -F= '{print $1; print $2}'"],
+  ["env | awk sans -F", "env | awk '{print $1}'"],
+  ["env | cut -d= -f1 -d ' '", "env | cut -d= -f1 -d ' '"],
+  ["env | sed adresse", "env | sed '/TOKEN/!s/=.*//'"],
+  ["bash -s <<EOF env", "bash -s <<'EOF'\nenv\nEOF"],
+  ["cat <<EOF | bash", "cat <<'EOF' | bash\nenv\nEOF"],
+  ["python - <<EOF | sh", "python - <<'EOF' | sh\nenv\nEOF"],
+  ["lecteur inconnu <<EOF", "someprog - <<'EOF'\nenv\nEOF"],
+  ["bash <<EOF printenv", "bash <<EOF\nprintenv\nEOF"],
+  ["python heredoc puis env", "python - <<'EOF'\nenv = 1\nEOF\nenv"],
+  ["env FOO=1 \\ | grep TOKEN", "env FOO=1 " + BS + "\n  | grep TOKEN"],
+];
+for (const [name, command] of D5912R_SH) {
+  deny("#5912 R Bash : " + name, "Bash", { command });
+}
+
+const P5912R_SH = [
+  ["env | grep TOKEN | cut -d= -f1", "env | grep TOKEN | cut -d= -f1"],
+  ["env | grep TOKEN | sed 's/=.*//'", "env | grep TOKEN | sed 's/=.*//'"],
+  ["env | grep -c TOKEN", "env | grep -c TOKEN"],
+  ["env | grep -o '^TOKEN_[A-Z_]*='", "env | grep -o '^TOKEN_[A-Z_]*='"],
+  ["printenv | grep -c '^TOKEN='", "printenv | grep -c '^TOKEN='"],
+  ["env FOO=1 \\ puis python", "env FOO=1 " + BS + "\n  python script.py"],
+  ["python heredoc os.environ", "python - <<'EOF'\nimport os\nprint(os.environ.get('TOKEN'))\nEOF"],
+  ["git commit heredoc", "git commit -q -F - <<'MSG'\nfix: use env vars for the config\nMSG"],
+  ['echo "=== env globe ==="', 'echo "=== env globe ==="'],
+  ["export GH_TOKEN=$(printenv GH_TOKEN)", "export GH_TOKEN=$(printenv GH_TOKEN)"],
+  ['curl -H "Authorization: Bearer $(printenv GH_TOKEN)"', 'curl -H "Authorization: Bearer $(printenv GH_TOKEN)" https://x'],
+  ["env | awk '{print $1}'", "env | awk -F= '{print $1}'"],
+  ["env FOO=1 python script.py", "env FOO=1 python script.py"],
+  ["sh -c 'env | grep -c TOKEN'", "sh -c 'env | grep -c TOKEN'"],
+  ["env -u GH_TOKEN gh api", "env -u GH_TOKEN gh api repos/x"],
+  ["env --chdir=/tmp python x.py", "env --chdir=/tmp python x.py"],
+  ["python heredoc args", "python - <<'PY'\nimport sys\nargs = sys.argv[1:]\nenv = os.environ\nPY"],
+  ["printenv GH_TOKEN >/dev/null", "printenv GH_TOKEN >/dev/null && echo set"],
+  ['test -n "$(printenv GH_TOKEN)"', 'test -n "$(printenv GH_TOKEN)" && echo set'],
+  ["printenv GH_TOKEN > '/dev/null'", "printenv GH_TOKEN > '/dev/null' && echo set"],
+  ["printenv GH_TOKEN &>/dev/null", "printenv GH_TOKEN &>/dev/null && echo set"],
+  ["printenv GH_TOKEN 2>&1 >/dev/null", "printenv GH_TOKEN 2>&1 >/dev/null"],
+  ["env | sort | cut -d= -f1", "env | sort | cut -d= -f1"],
+  ["env | grep -c TOKEN | xargs echo", "env | grep -c TOKEN | xargs echo"],
+  ["env | sed -n 's/=.*//p'", "env | sed -n 's/=.*//p'"],
+  ["env | cut -d= -f1 > names.txt", "env | cut -d= -f1 > names.txt"],
+  ["env | sed REDACTED", "env | sed 's/=.*/REDACTED/'"],
+  ["env | grep -oE | sort", "env | grep -oE '^(FOO|BAR)=' | sort"],
+  ["env | grep -c TOKEN > n.txt", "env | grep -c TOKEN > n.txt"],
+  ["env | grep TOKEN | grep -c KEY", "env | grep TOKEN | grep -c KEY"],
+  ["env | awk printf $1", "env | awk -F= '{printf \"%s" + BS + "n\", $1}'"],
+  ["env | cut -f1 -d=", "env | cut -f1 -d="],
+  ["env | sed -e -e", "env | sed -e 's/=.*//' -e 's/x/y/'"],
+  ["python heredoc env lignes", "python - <<'EOF'\nimport os\nenv = os.environ.copy()\nfor k in sorted(env):\n    print(k)\nEOF"],
+  ["cat > x.py heredoc", "cat > x.py <<'EOF'\nimport os\nenv = os.environ\nEOF"],
+  ["node heredoc", "node - <<'JS'\nconst env = process.env\nJS"],
+  ["cat <<EOF > out.sh", "cat <<'EOF' > out.sh\nenv\nEOF"],
+  ["python3 heredoc printenv = None", "python3 - <<'PY'\nprintenv = None\nPY"],
+  ["gh heredoc corps", "gh issue comment 5 -F - <<'EOF'\nthe word env appears here\nEOF"],
+  ["sh heredoc env | grep -c TOKEN", "sh <<'SH'\nenv | grep -c TOKEN\nSH"],
+  ["env \\ puis python", "env " + BS + "\n  python script.py"],
+];
+for (const [name, command] of P5912R_SH) {
+  pass("#5912 R Bash : " + name, "Bash", { command });
+}
+
 console.log(
   failures === 0
     ? "\nGUARD-CREDENTIAL-READ: ALL GREEN (" + assertions + " assertions)"
