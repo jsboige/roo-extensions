@@ -4756,8 +4756,12 @@ function envCommandFollowsSubstitution(text, st) {
   let pos = items[items.length - 1].w.end;
   for (let guard = 0; guard < 64; guard += 1) {
     let i = pos;
-    while (i < text.length && /\s/.test(text[i])) i += 1;
+    // Un saut de ligne FINIT la commande : `env FOO=$(date)` suivi d'une autre
+    // ligne est un vidage, pas `env … cmd` (31/12 : `env` seul en corps de
+    // here-document lu par un shell passait par cette marche).
+    while (i < text.length && (text[i] === " " || text[i] === "\t")) i += 1;
     if (i >= text.length) return false;
+    if (text[i] === "\n" || text[i] === "\r") return false;
     const c = text[i];
     if (c === "(" && i > 0 && text[i - 1] === "$") {
       const close = bashCloseParen(text, i);

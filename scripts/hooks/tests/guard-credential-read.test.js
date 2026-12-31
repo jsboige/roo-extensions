@@ -9121,6 +9121,8 @@ const D5912R_SH = [
   ["bash <<EOF printenv", "bash <<EOF\nprintenv\nEOF"],
   ["python heredoc puis env", "python - <<'EOF'\nenv = 1\nEOF\nenv"],
   ["env FOO=1 \\ | grep TOKEN", "env FOO=1 " + BS + "\n  | grep TOKEN"],
+  ["env nu suivi d'une autre ligne", "env\nls"],
+  ["env affectation puis autre ligne", "env X=$(date)\nls"],
 ];
 for (const [name, command] of D5912R_SH) {
   deny("#5912 R Bash : " + name, "Bash", { command });
@@ -9168,6 +9170,7 @@ const P5912R_SH = [
   ["gh heredoc corps", "gh issue comment 5 -F - <<'EOF'\nthe word env appears here\nEOF"],
   ["sh heredoc env | grep -c TOKEN", "sh <<'SH'\nenv | grep -c TOKEN\nSH"],
   ["env \\ puis python", "env " + BS + "\n  python script.py"],
+  ["env X=$(date) ls", "env X=$(date) ls"],
 ];
 for (const [name, command] of P5912R_SH) {
   pass("#5912 R Bash : " + name, "Bash", { command });

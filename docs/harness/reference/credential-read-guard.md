@@ -3590,6 +3590,13 @@ l'antislash avant `reg.exe` (qui reçoit `HKCUEnvironment` et échoue). La forme
 - **Fusion de `main` (`f0704dc1`)** : les conflits ne portent que sur les grammaires d'options
   d'enveloppe (#5989, relu par ai-01) et sur la doc — la version de `main` est gardée pour les
   options ; le suivi de valeur de #5912 est conservé tel quel.
+- **Une borne manquante, trouvée par la suite (31/12)** : le contrôle qui décide si une commande
+  suit une substitution (`env X=$(date) cmd`) sautait les fins de ligne — un `env` nu suivi d'une
+  autre ligne (`env\nls`, et le corps `env` d'un here-doc lu par un shell) passait. Corrigé : une
+  fin de ligne termine la commande (`envCommandFollowsSubstitution`). Formes `env\nls` et
+  `env X=$(date)\nls` ajoutées à la suite, 27 formes here-doc canoniques à 0 écart, 13 fichiers
+  de sondes inchangés (verdicts). Effet sur le corpus : 4 refus de plus sur les textes élidés,
+  aucun sur les fidèles.
 
 
 
@@ -3601,7 +3608,8 @@ Les cinq points de la revue, et la forme qu'ils prennent :
    (`python -`, `node -`, `git commit -F -`, un fichier écrit par `cat > f`). Le corps est alors
    **masqué** avant la lecture (`maskNonShellHeredocs`) : les expansions (`$NOM`, `${NOM}`) restent
    lisibles quand le délimiteur n'est pas cité, le reste du corps est neutralisé. Un corps lu par un
-   shell (`bash <<EOF`, `cat <<EOF | bash`) reste scanné comme du shell.
+   shell (`bash <<EOF`, `cat <<EOF | bash`) reste scanné comme du shell, et une fin de ligne termine
+   la commande : un `env` nu sur la ligne suivante est un vidage.
 2. **Une ligne continuation est UNE commande** : `env VAR=1 \` suivi d'une fin de ligne est recollé
    avant la lecture (`joinContinuations`).
 3. **Une projection qui ne garde que les noms passe** : `env | grep X | cut -d= -f1`,
@@ -3687,11 +3695,15 @@ choisie :
 | Base | Textes | Nouveaux refus | Refus levés | Refus |
 |---|---|---|---|---|
 | tête de branche `7077b4df` | 7 622 fidèles | **0** | 50 | 112 → 62 |
+| tête de branche `7077b4df` | 10 208 élidés | 30 | 45 | 219 → 204 |
 | `main` `f0704dc1` | 7 622 fidèles | 24 | 0 | 38 → 62 |
-| `main` `f0704dc1` | 10 208 élidés | 123 | 0 | 77 → 200 |
+| `main` `f0704dc1` | 10 208 élidés | 127 | 0 | 77 → 204 |
 
 Les 24 refus nouveaux sur les textes fidèles viennent tous de la famille `env` (`env-process` 21,
-`env-named` 3) : `main` n'a pas encore la famille, la garde les prend. Les 123 refus des textes
-élidés sont des **artefacts d'élision** : une commande coupée se lit comme un vidage.
+`env-named` 3) : `main` n'a pas encore la famille, la garde les prend. Les 127 refus des textes
+élidés sont des **artefacts d'élision** : une commande coupée se lit comme un vidage. Les 30 refus
+neufs contre la tête de branche sont tous des textes élidés (la forme dépliée passe : `env -C <dir>
+<cmd>`, `env --chdir=<dir> <cmd>`, `env -u NAME <cmd>`).
 
-**Suite.** 4 243 assertions, ALL GREEN (4 139 avant ce volet, + 104 assertions #5912).
+**Suite.** 4 543 assertions, ALL GREEN (4 139 avant ce volet, + 404 assertions #5912 et #5331
+fusionné).
