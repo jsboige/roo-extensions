@@ -61,6 +61,10 @@ def parse_frontmatter(text):
 
     Only the keys the harness needs are read: the value is kept as the raw line, so a
     caller can split a tool list itself.
+
+    A list written as a YAML block (``tools:`` then one ``- item`` per line) is read as
+    the comma-separated items: a grant list written that way is a grant list, and reading
+    it as empty would hide the very grants the check is looking for.
     """
     if not text.startswith("---"):
         return {}
@@ -71,11 +75,27 @@ def parse_frontmatter(text):
     else:
         return {}
     block = {}
-    for line in lines[1:index]:
+    index = 1
+    while index < len(lines):
+        line = lines[index]
         if not line or line[0] in " \t" or ":" not in line:
+            index += 1
             continue
         key, _, value = line.partition(":")
-        block[key.strip()] = value.strip()
+        key, value = key.strip(), value.strip()
+        if value:
+            block[key] = value
+            index += 1
+            continue
+        items = []
+        index += 1
+        while index < len(lines):
+            item = lines[index].strip()
+            if not item.startswith("- "):
+                break
+            items.append(item[2:].strip())
+            index += 1
+        block[key] = ", ".join(items)
     return block
 
 
@@ -89,13 +109,17 @@ def iter_grant_lists(repo_root):
 
     The agents are ``.claude/agents/**/*.md`` and ``.claude/configs/agents/*.md`` (the
     ``tools:`` key), the commands are ``.claude/commands/*.md`` and
-    ``.claude/configs/commands/*.md`` (the ``allowed-tools:`` key).
+    ``.claude/configs/commands/*.md`` (the ``allowed-tools:`` key), the skills are
+    ``.claude/skills/**/SKILL.md`` and ``.claude/configs/skills/**/SKILL.md`` (the
+    ``allowed-tools:`` key).
     """
     patterns = (
         (os.path.join(".claude", "agents"), "tools"),
         (os.path.join(".claude", "configs", "agents"), "tools"),
         (os.path.join(".claude", "commands"), "allowed-tools"),
         (os.path.join(".claude", "configs", "commands"), "allowed-tools"),
+        (os.path.join(".claude", "skills"), "allowed-tools"),
+        (os.path.join(".claude", "configs", "skills"), "allowed-tools"),
     )
     for folder, key in patterns:
         base = os.path.join(str(repo_root), folder)
@@ -123,6 +147,10 @@ def tool_grants(items):
 
     ``old`` holds the names given under the old prefix, ``new`` the ones given under a
     new prefix. A tool of another server is not RSM and is ignored.
+
+    A name that is not one of the eighteen served tools is ignored too: the split servers
+    only advertise those, so a grant of another name lets nothing through -- neither
+    today under the old prefix nor after the switch.
     """
     old, new = [], []
     for item in items:
@@ -139,58 +167,136 @@ def tool_grants(items):
     return old, new
 
 
+def dead_grants(items):
+    """The RooSync names of a grant list that no server serves anymore.
+
+    The six messaging wrappers of #625 and the five redirect-only tools are gone from the
+    advertised list: a grant of one of them lets nothing through, neither today under the
+    old prefix nor after the switch. They are not a loss on the day of the switch -- they
+    are litter to remove when the seat is deployed.
+    """
+    dead = []
+    for item in items:
+        match = NAME_RE.fullmatch(item)
+        if not match:
+            continue
+        if match.group("tool") in KNOWN_TOOLS:
+            continue
+        dead.append(item)
+    return sorted(set(dead))
+
+
 def missing_new_names(old_tools, new_names):
     """The tools granted under the old prefix that no new grant covers."""
     covered = {tool for _prefix, tool in new_names}
     return sorted({tool for tool in old_tools if tool not in covered})
 
 
-def old_names_of_matcher(matcher):
-    """``(tools, prefixes)`` named under the old prefix by a hook matcher.
+def grant_coverage(items):
+    """What a grant list grants, split by prefix.
 
-    ``tools`` holds the tools written out by name after the old prefix, ``prefixes`` is
-    True when the matcher names the old prefix without a known tool behind it (a wildcard
-    or a sub-pattern such as ``mcp__roo-state-manager__.*``).
+    ``old_tools`` are the tools named one by one under the old prefix, ``old_wildcard``
+    tells whether the old prefix is granted as a wildcard, ``new_tools`` maps a new
+    prefix to the tools named one by one under it and ``new_wildcards`` holds the new
+    prefixes granted as a wildcard.
     """
-    text = matcher or ""
-    tools, loose = [], False
-    for match in re.finditer(re.escape(OLD_PREFIX), text):
-        tail = re.match(r"([A-Za-z0-9_]+)", text[match.end():])
-        if tail and tail.group(1) in KNOWN_TOOLS:
-            tools.append(tail.group(1))
+    old_tools, new_names = tool_grants(items)
+    wildcards = wildcard_prefixes(" ".join(items))
+    new_tools = {}
+    for prefix, tool in new_names:
+        new_tools.setdefault(prefix, set()).add(tool)
+    return {
+        "old_tools": set(old_tools),
+        "old_wildcard": OLD_PREFIX in wildcards,
+        "new_tools": new_tools,
+        "new_wildcards": {prefix for prefix in wildcards if prefix in NEW_PREFIXES},
+    }
+
+
+def covered_new(grants):
+    """The tools each new prefix grants, wildcards included.
+
+    A name given under the wrong server grants nothing: it is not one of the tools that
+    server serves.
+    """
+    covered = {}
+    for prefix, tools in NEW_PREFIXES.items():
+        named = grants["new_tools"].get(prefix, set())
+        if prefix in grants["new_wildcards"]:
+            covered[prefix] = set(tools)
         else:
-            loose = True
-    return tools, loose
+            covered[prefix] = {tool for tool in named if tool in tools}
+    return covered
 
 
-def matcher_covers_tool(matcher, tool):
-    """``(covered, detail)`` — does ``matcher`` still fire on ``tool`` once it moved server?"""
+def uncovered_old_tools(items):
+    """The tools granted one by one under the old prefix that no new grant covers.
+
+    A new grant covers a tool when it names it, or when it grants the wildcard of the
+    server that serves it: ``mcp__vibesync__*`` covers every tool of ``vibesync``.
+    """
+    grants = grant_coverage(items)
+    covered = covered_new(grants)
+    uncovered = set()
+    for tool in grants["old_tools"]:
+        if tool not in covered.get(NEW_PREFIX_OF[tool], set()):
+            uncovered.add(tool)
+    return sorted(uncovered)
+
+
+def wildcard_gaps(items):
+    """The new servers the wildcard grant of the old prefix leaves uncovered.
+
+    ``(prefix, granted, total)`` per server that the old wildcard grants and that no new
+    grant covers entirely.
+    """
+    grants = grant_coverage(items)
+    if not grants["old_wildcard"]:
+        return []
+    covered = covered_new(grants)
+    gaps = []
+    for prefix, tools in sorted(NEW_PREFIXES.items()):
+        granted = len(covered.get(prefix, set()))
+        if granted < len(tools):
+            gaps.append((prefix, granted, len(tools)))
+    return gaps
+
+
+def matcher_fires_on(matcher, tool_name):
+    """Does the hook ``matcher`` fire on the tool named ``tool_name``?
+
+    A matcher is a regex the harness applies to the full tool name. The tool name is
+    matched literally here: what matters is whether the regex selects it.
+    """
     text = (matcher or "").strip()
     if not text:
-        return True, "matcher empty: the hook runs on every tool"
-    candidate = NEW_PREFIX_OF[tool] + tool
+        return True
     try:
-        hit = re.search(text, candidate) is not None
+        return re.search(text, tool_name) is not None
     except re.error:
-        return False, "matcher %r is not a valid regex" % text
-    if hit:
-        return True, "matcher %r also matches %s" % (text, candidate)
-    return False, "matcher %r does not match %s, the tool the seat will serve" % (text, candidate)
+        return False
 
 
-def matcher_covers_prefix(matcher):
-    """``(covered, detail)`` — does ``matcher`` still fire on the tools of both split servers?"""
+def matcher_silent_tools(matcher):
+    """``(tools, error)`` — the tools a matcher fires on today and would stop firing on.
+
+    A matcher fires today on ``mcp__roo-state-manager__<tool>``; after the switch the same
+    tool is served as ``mcp__vibesync__<tool>`` or ``mcp__vibe-conversations__<tool>``. The
+    matcher is silent for a tool when it selects the old name and not the new one --
+    whatever its shape: a literal name, a wildcard, an alternation, a character group.
+    An empty matcher fires on everything and is silent on nothing. ``error`` is the
+    message of an invalid regex, and the tools are then unknown.
+    """
     text = (matcher or "").strip()
     if not text:
-        return True, "matcher empty: the hook runs on every tool"
-    try:
-        hits = {prefix: [tool for tool in sorted(tools) if re.search(text, prefix + tool)]
-                for prefix, tools in NEW_PREFIXES.items()}
-    except re.error:
-        return False, "matcher %r is not a valid regex" % text
-    missing = [prefix for prefix, tools in hits.items() if not tools]
-    if missing:
-        return False, ("matcher %r fires on no tool of %s, the server that will serve the "
-                       "old tools" % (text, ", ".join(sorted(missing))))
-    return True, ("matcher %r still fires on %d tool(s) of each split server"
-                  % (text, min(len(found) for found in hits.values())))
+        return [], None
+    silent = []
+    for tool in sorted(KNOWN_TOOLS):
+        try:
+            fires_today = re.search(text, OLD_PREFIX + tool) is not None
+            fires_after = re.search(text, NEW_PREFIX_OF[tool] + tool) is not None
+        except re.error:
+            return [], "matcher %r is not a valid regex" % text
+        if fires_today and not fires_after:
+            silent.append(tool)
+    return silent, None

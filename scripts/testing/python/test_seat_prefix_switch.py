@@ -69,6 +69,17 @@ allowed-tools: Read, mcp__roo-state-manager__*
 body
 """
 
+AGENT_BLOCK_LIST = """---
+name: worker
+description: a worker
+tools:
+  - Read
+  - mcp__roo-state-manager__roosync_dashboard
+model: sonnet
+---
+body
+"""
+
 
 def write_repo(root, agent, command):
     agents = os.path.join(root, ".claude", "agents")
@@ -102,34 +113,79 @@ class RuleTest(unittest.TestCase):
         self.assertEqual(rp.missing_new_names(old, new), [])
 
     def test_a_matcher_naming_the_old_tool_goes_silent(self):
-        covered, _detail = rp.matcher_covers_tool("mcp__roo-state-manager__roosync_dashboard",
-                                                  "roosync_dashboard")
-        self.assertFalse(covered)
+        silent, error = rp.matcher_silent_tools("mcp__roo-state-manager__roosync_dashboard")
+        self.assertIsNone(error)
+        self.assertEqual(silent, ["roosync_dashboard"])
 
     def test_a_matcher_naming_both_tools_still_fires(self):
-        covered, _detail = rp.matcher_covers_tool(
-            "mcp__roo-state-manager__roosync_dashboard|mcp__vibesync__roosync_dashboard",
-            "roosync_dashboard")
-        self.assertTrue(covered)
+        silent, _error = rp.matcher_silent_tools(
+            "mcp__roo-state-manager__roosync_dashboard|mcp__vibesync__roosync_dashboard")
+        self.assertEqual(silent, [])
 
     def test_a_catch_all_matcher_fires_on_everything(self):
-        self.assertTrue(rp.matcher_covers_tool("", "roosync_dashboard")[0])
-        self.assertTrue(rp.matcher_covers_prefix(None)[0])
+        self.assertEqual(rp.matcher_silent_tools("")[0], [])
+        self.assertEqual(rp.matcher_silent_tools(None)[0], [])
+        self.assertTrue(rp.matcher_fires_on("", "mcp__vibesync__roosync_dashboard"))
 
-    def test_an_old_prefix_wildcard_matcher_covers_no_split_server(self):
-        self.assertTrue(rp.old_names_of_matcher("mcp__roo-state-manager__.*")[1])
-        self.assertFalse(rp.matcher_covers_prefix("mcp__roo-state-manager__.*")[0])
+    def test_an_old_prefix_wildcard_matcher_goes_silent_on_every_tool(self):
+        silent, error = rp.matcher_silent_tools("mcp__roo-state-manager__.*")
+        self.assertIsNone(error)
+        self.assertEqual(len(silent), len(rp.KNOWN_TOOLS))
 
     def test_a_matcher_of_the_prefix_list_covers_both_servers(self):
-        self.assertTrue(rp.matcher_covers_prefix("mcp__(roo-state-manager|vibesync|vibe-conversations)__*")[0])
+        silent, _error = rp.matcher_silent_tools("mcp__(roo-state-manager|vibesync|vibe-conversations)__*")
+        self.assertEqual(silent, [])
+
+    def test_a_matcher_of_an_alternation_is_read_as_a_regex(self):
+        # The old prefix is not written literally here: a matcher that names the old
+        # server inside a group still fires on it today, and the tools of the OTHER
+        # split server stop matching the day the seat serves the split names.
+        silent, _error = rp.matcher_silent_tools("mcp__(roo-state-manager|vibesync)__*")
+        self.assertIn("conversation_browser", silent)
+        self.assertNotIn("roosync_dashboard", silent)
+
+    def test_a_matcher_that_never_fires_on_the_old_names_is_silent_on_nothing(self):
+        silent, _error = rp.matcher_silent_tools("mcp__vibesync__.*")
+        self.assertEqual(silent, [])
+
+    def test_an_invalid_regex_is_reported(self):
+        silent, error = rp.matcher_silent_tools("mcp__roo-state-manager__(")
+        self.assertEqual(silent, [])
+        self.assertIn("not a valid regex", error)
+
+    def test_a_grant_list_written_as_a_yaml_block_list_is_read(self):
+        # A list written as a block is a list: reading it as empty would hide the grants
+        # the check is looking for.
+        value = rp.parse_frontmatter(AGENT_BLOCK_LIST)["tools"]
+        self.assertEqual(rp.split_grant(value),
+                         ["Read", "mcp__roo-state-manager__roosync_dashboard"])
+
+    def test_a_new_wildcard_covers_the_old_grant(self):
+        # mcp__vibesync__* grants every tool of vibesync, the one the old name served.
+        items = ["mcp__roo-state-manager__roosync_dashboard", "mcp__vibesync__*"]
+        self.assertEqual(rp.uncovered_old_tools(items), [])
+        self.assertEqual(rp.wildcard_gaps(items), [])
+
+    def test_the_old_wildcard_covered_by_every_new_tool_is_not_reported(self):
+        # Every tool named under the new prefixes: the old wildcard has nothing left to
+        # grant that the new names do not.
+        items = ["mcp__roo-state-manager__*"]
+        items += [prefix + tool
+                  for prefix, tools in rp.NEW_PREFIXES.items() for tool in sorted(tools)]
+        self.assertEqual(rp.uncovered_old_tools(items), [])
+        self.assertEqual(rp.wildcard_gaps(items), [])
+
+    def test_the_old_wildcard_alone_leaves_both_servers_uncovered(self):
+        gaps = rp.wildcard_gaps(["mcp__roo-state-manager__*"])
+        self.assertEqual([prefix for prefix, _granted, _total in gaps],
+                         sorted(rp.NEW_PREFIXES))
 
 
 class RepositoryTest(unittest.TestCase):
     def test_a_ready_repository_has_no_finding_and_names_one_of_each(self):
         with tempfile.TemporaryDirectory() as root:
             write_repo(root, AGENT_BOTH, COMMAND_BOTH)
-            found = seat.repo_findings(root)
-            self.assertEqual(found, [])
+            self.assertEqual(seat.repo_findings(root), ([], []))
             agent, command, _hook = seat.survivors(root, {})
             self.assertEqual(agent, ".claude/agents/worker.md (tools) keeps mcp__vibesync__roosync_dashboard")
             self.assertEqual(command, ".claude/commands/coordinate.md (allowed-tools) keeps "
@@ -138,7 +194,7 @@ class RepositoryTest(unittest.TestCase):
     def test_a_grant_list_hiding_the_new_name_in_a_comment_is_reported(self):
         with tempfile.TemporaryDirectory() as root:
             write_repo(root, AGENT_OLD_ONLY, COMMAND_BOTH)
-            found = seat.repo_findings(root)
+            found, _warnings = seat.repo_findings(root)
             self.assertEqual(len(found), 1)
             self.assertIn(".claude/agents/worker.md (tools)", found[0])
             self.assertIn("mcp__vibesync__roosync_dashboard is not", found[0])
@@ -146,13 +202,24 @@ class RepositoryTest(unittest.TestCase):
     def test_an_old_wildcard_grant_without_the_two_new_ones_is_reported(self):
         with tempfile.TemporaryDirectory() as root:
             write_repo(root, AGENT_BOTH, COMMAND_OLD_WILDCARD)
-            found = seat.repo_findings(root)
+            found, _warnings = seat.repo_findings(root)
             self.assertEqual(sorted(found), [
                 ".claude/commands/coordinate.md (allowed-tools): grants mcp__roo-state-manager__* "
                 "and not mcp__vibe-conversations__*",
                 ".claude/commands/coordinate.md (allowed-tools): grants mcp__roo-state-manager__* "
                 "and not mcp__vibesync__*",
             ])
+
+    def test_a_grant_of_a_name_no_server_serves_is_a_warning(self):
+        # The six messaging wrappers of #625 are gone: a grant of one grants nothing,
+        # before or after the switch. It is litter to remove, not a loss.
+        with tempfile.TemporaryDirectory() as root:
+            write_repo(root, AGENT_BOTH, COMMAND_BOTH)
+            settings = {"permissions": {"allow": ["mcp__roo-state-manager__roosync_read_inbox"]}}
+            found, warnings = seat.settings_findings(settings)
+            self.assertEqual(found, [])
+            self.assertEqual(len(warnings), 1)
+            self.assertIn("a name no server serves anymore", warnings[0])
 
     def test_a_command_of_the_configs_folder_is_read(self):
         # .claude/configs/commands holds the templates deployed to .claude/commands: a grant
@@ -163,7 +230,7 @@ class RepositoryTest(unittest.TestCase):
             os.makedirs(folder, exist_ok=True)
             with open(os.path.join(folder, "deployed.md"), "w", encoding="utf-8") as handle:
                 handle.write(COMMAND_OLD_WILDCARD)
-            found = seat.repo_findings(root)
+            found, _warnings = seat.repo_findings(root)
             self.assertTrue(any(".claude/configs/commands/deployed.md" in line for line in found),
                             found)
             agent, command, _hook = seat.survivors(root, {})
@@ -175,11 +242,11 @@ class SettingsTest(unittest.TestCase):
     def test_a_clean_seat_settings_has_no_finding(self):
         settings = {"permissions": {"allow": ["Bash(powershell:*)"]},
                     "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"command": "node x.js"}]}]}}
-        self.assertEqual(seat.settings_findings(settings), [])
+        self.assertEqual(seat.settings_findings(settings), ([], []))
 
     def test_an_old_wildcard_permission_is_reported(self):
         settings = {"permissions": {"allow": ["mcp__roo-state-manager__*"]}}
-        found = seat.settings_findings(settings)
+        found, _warnings = seat.settings_findings(settings)
         self.assertEqual(len(found), 2)
         self.assertIn("permissions.allow", found[0])
 
@@ -187,15 +254,48 @@ class SettingsTest(unittest.TestCase):
         settings = {"hooks": {"PreToolUse": [
             {"matcher": "mcp__roo-state-manager__roosync_dashboard",
              "hooks": [{"command": "node hook.js"}]}]}}
-        found = seat.settings_findings(settings)
+        found, _warnings = seat.settings_findings(settings)
         self.assertEqual(len(found), 1)
         self.assertIn("does not fire on mcp__vibesync__roosync_dashboard", found[0])
+
+    def test_a_deny_of_the_old_name_is_a_warning_and_not_a_finding(self):
+        # A deny goes inert on the day of the switch: it silences nothing.
+        settings = {"permissions": {"deny": ["mcp__roo-state-manager__roosync_dashboard"]}}
+        found, warnings = seat.settings_findings(settings)
+        self.assertEqual(found, [])
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("is denied", warnings[0])
+
+    def test_an_ask_of_the_old_name_is_a_warning_and_not_a_finding(self):
+        settings = {"permissions": {"ask": ["mcp__roo-state-manager__roosync_dashboard"]}}
+        found, warnings = seat.settings_findings(settings)
+        self.assertEqual(found, [])
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("is asked for", warnings[0])
+
+    def test_a_hook_entry_without_a_command_does_not_crash(self):
+        # A hook entry with no command at all: the checker must say what it can, not die.
+        settings = {"hooks": {"PreToolUse": [{"matcher": None}]}}
+        found, _warnings = seat.settings_findings(settings)
+        self.assertEqual(found, [])
+        agent, command, hook = seat.survivors(os.path.join(tempfile.gettempdir(), "no-repo-5914"),
+                                              [("settings.json", settings)])
+        self.assertIsNone(agent)
+        self.assertIsNone(command)
+        self.assertIn("hooks.PreToolUse", hook)
+
+    def test_a_malformed_hook_entry_is_reported_and_not_read(self):
+        settings = {"hooks": {"PreToolUse": ["not an object"]}}
+        found, warnings = seat.settings_findings(settings)
+        self.assertEqual(found, [])
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("not an object", warnings[0])
 
     def test_a_hook_matcher_of_the_prefix_list_is_not_reported(self):
         settings = {"hooks": {"PreToolUse": [
             {"matcher": "mcp__vibesync__.*|mcp__vibe-conversations__.*|mcp__roo-state-manager__.*",
              "hooks": [{"command": "node hook.js"}]}]}}
-        self.assertEqual(seat.settings_findings(settings), [])
+        self.assertEqual(seat.settings_findings(settings), ([], []))
 
     def test_a_catch_all_hook_is_the_survivor_a_switched_seat_keeps(self):
         settings = {"hooks": {"PreToolUse": [
@@ -237,7 +337,8 @@ class SettingsTest(unittest.TestCase):
     def test_a_provider_profile_of_the_seat_is_read(self):
         # A seat that switches provider keeps one settings file per provider and swaps
         # the active one in place of settings.json: a permission written in a profile is
-        # live as soon as the seat switches to that provider.
+        # live as soon as the seat switches to that provider. It is not active today, so
+        # it is reported as a warning rather than deciding the verdict.
         with tempfile.TemporaryDirectory() as home:
             active = os.path.join(home, "settings.json")
             with open(active, "w", encoding="utf-8") as handle:
@@ -248,11 +349,22 @@ class SettingsTest(unittest.TestCase):
                 json.dump({"permissions": {"allow": ["mcp__roo-state-manager__roosync_dashboard"]}}, handle)
             result = seat.report(os.path.join(tempfile.gettempdir(), "no-repo-5914"), active,
                                  {"permissions": {"allow": []}})
-            self.assertFalse(result["ready"])
-            self.assertTrue(any("settings.anthropic.json" in line for line in result["findings"]),
-                            result["findings"])
+            self.assertTrue(result["ready"], result["findings"])
+            self.assertTrue(any("settings.anthropic.json" in line for line in result["warnings"]),
+                            result["warnings"])
             # the backup is inert: it is not read
-            self.assertFalse(any("backup" in line for line in result["findings"]), result["findings"])
+            self.assertFalse(any("backup" in line for line in result["warnings"]), result["warnings"])
+
+    def test_a_settings_file_that_cannot_be_parsed_is_reported(self):
+        # A file the checker cannot read is a hole in the check, not a clean seat.
+        with tempfile.TemporaryDirectory() as home:
+            active = os.path.join(home, "settings.json")
+            with open(os.path.join(home, "settings.claudish.json"), "w", encoding="utf-8") as handle:
+                handle.write("{not json")
+            result = seat.report(os.path.join(tempfile.gettempdir(), "no-repo-5914"), active,
+                                 {"permissions": {"allow": []}})
+            self.assertTrue(any("cannot be parsed" in line for line in result["warnings"]),
+                            result["warnings"])
 
 
 if __name__ == "__main__":

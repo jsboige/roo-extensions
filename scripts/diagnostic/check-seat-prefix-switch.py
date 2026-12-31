@@ -19,6 +19,11 @@ It also names, when the three are found, one agent, one command and one hook tha
 switched seat keeps using a RooSync tool: the three elements the closing criterion of
 #5914 asks to show working after the switch.
 
+Two levels are reported. A *finding* is what would go quiet: a permission ``allow`` that
+dies with the old prefix, a hook matcher that stops firing. A *warning* does not decide
+the verdict: a ``deny`` or an ``ask`` of the old name (it goes inert, it silences
+nothing), a provider profile that is not active today, a file that cannot be parsed.
+
 Exit: 0 ready, 3 at least one element would go quiet.
 
     python scripts/diagnostic/check-seat-prefix-switch.py [--settings PATH] [--repo PATH] [--json]
@@ -37,57 +42,88 @@ EXIT_READY = 0
 EXIT_NOT_READY = 3
 
 
-def grant_findings(relpath, key, items):
-    """Findings of one grant list (agents, commands, permissions)."""
+VERBS = {"allow": "is granted", "deny": "is denied", "ask": "is asked for"}
+WILDCARD_VERBS = {"allow": "grants", "deny": "denies", "ask": "asks for"}
+
+
+def grant_findings(relpath, key, items, section="allow"):
+    """``(findings, warnings)`` of one grant list (agents, commands, permissions).
+
+    Only an ``allow`` entry makes something go quiet: a grant that dies with the old
+    prefix takes the permission with it. A ``deny`` or an ``ask`` of the old name goes
+    inert instead -- nothing is silenced, the entry simply stops applying -- so those
+    are warnings. A name no server serves anymore is litter, not a loss: a warning too.
+    """
     found = []
-    old, new = rp.tool_grants(items)
-    for tool in rp.missing_new_names(old, new):
-        found.append("%s (%s): %s%s is granted, %s%s is not"
-                     % (relpath, key, rp.OLD_PREFIX, tool, rp.NEW_PREFIX_OF[tool], tool))
-    wildcards = rp.wildcard_prefixes(" ".join(items))
-    if rp.OLD_PREFIX in wildcards:
-        for prefix in sorted(rp.NEW_PREFIXES):
-            if prefix not in wildcards:
-                found.append("%s (%s): grants %s* and not %s*" % (relpath, key, rp.OLD_PREFIX, prefix))
+    warnings = []
+    verb = VERBS.get(section, "is granted")
+    for tool in rp.uncovered_old_tools(items):
+        found.append("%s (%s): %s%s is %s, %s%s is not"
+                     % (relpath, key, rp.OLD_PREFIX, tool, verb, rp.NEW_PREFIX_OF[tool], tool))
+    for prefix, granted, total in rp.wildcard_gaps(items):
+        if not granted:
+            found.append("%s (%s): %s %s* and not %s*"
+                         % (relpath, key, WILDCARD_VERBS.get(section, "grants"),
+                            rp.OLD_PREFIX, prefix))
+        else:
+            found.append("%s (%s): %s %s* and only %d of the %d tools of %s*"
+                         % (relpath, key, WILDCARD_VERBS.get(section, "grants"),
+                            rp.OLD_PREFIX, granted, total, prefix))
+    _old, new = rp.tool_grants(items)
     for prefix, tool in new:
         if tool not in rp.NEW_PREFIXES[prefix]:
             found.append("%s (%s): %s%s cannot resolve, %s is not a tool of that server"
                          % (relpath, key, prefix, tool, tool))
-    return found
+    for name in rp.dead_grants(items):
+        warnings.append("%s (%s): %s %s, a name no server serves anymore"
+                        % (relpath, key, WILDCARD_VERBS.get(section, "grants"), name))
+    return found, warnings
 
 
 def repo_findings(repo_root):
-    """Findings over the grants of the repository agents and commands."""
+    """``(findings, warnings)`` over the grants of the repository agents and commands."""
     found = []
+    warnings = []
     for relpath, key, items in rp.iter_grant_lists(repo_root):
-        for line in grant_findings(relpath, key, items):
-            found.append(line)
-    return found
+        lines, notes = grant_findings(relpath, key, items)
+        found.extend(lines)
+        warnings.extend(notes)
+    return found, warnings
 
 
 def settings_findings(settings, label="settings.json"):
-    """Findings over the permissions and the hook matchers of one settings file."""
-    found = []
+    """``(blocking, warnings)`` over the permissions and the hook matchers of one file."""
+    blocking = []
+    warnings = []
     permissions = settings.get("permissions") or {}
     for section in ("allow", "deny", "ask"):
         items = permissions.get(section) or []
-        for line in grant_findings(label, "permissions." + section, items):
-            found.append(line)
+        lines, notes = grant_findings(label, "permissions." + section, items, section)
+        if section == "allow":
+            blocking.extend(lines)
+        else:
+            warnings.extend(lines)
+        warnings.extend(notes)
     hooks = settings.get("hooks") or {}
     for event in sorted(hooks):
         for entry in hooks.get(event) or []:
+            if not isinstance(entry, dict):
+                warnings.append("%s (hooks.%s): an entry is not an object, it is not read" % (label, event))
+                continue
             matcher = entry.get("matcher")
-            tools, loose = rp.old_names_of_matcher(matcher)
-            for tool in tools:
-                covered, detail = rp.matcher_covers_tool(matcher, tool)
-                if not covered:
-                    found.append("%s (hooks.%s): %s does not fire on %s%s"
-                                 % (label, event, detail, rp.NEW_PREFIX_OF[tool], tool))
-            if loose:
-                covered, detail = rp.matcher_covers_prefix(matcher)
-                if not covered:
-                    found.append("%s (hooks.%s): %s" % (label, event, detail))
-    return found
+            silent, error = rp.matcher_silent_tools(matcher)
+            if error:
+                blocking.append("%s (hooks.%s): %s" % (label, event, error))
+                continue
+            if not silent:
+                continue
+            first = silent[0]
+            others = len(silent) - 1
+            blocking.append("%s (hooks.%s): matcher %r does not fire on %s%s, the name the seat "
+                            "will serve%s"
+                            % (label, event, matcher, rp.NEW_PREFIX_OF[first], first,
+                               "" if not others else " (nor on %d other RooSync tool(s))" % others))
+    return blocking, warnings
 
 
 def project_settings_paths(repo_root):
@@ -129,14 +165,14 @@ def seat_settings_paths(settings_path):
 
 
 def read_settings(path):
-    """The parsed settings of a file, or ``None`` when it is absent or unreadable."""
+    """``(status, content)`` of a settings file: ``absent``, ``unreadable`` or ``ok``."""
     if not os.path.isfile(path):
-        return None
+        return "absent", None
     try:
         with open(path, "rb") as handle:
-            return json.loads(handle.read().decode("utf-8", "replace"))
+            return "ok", json.loads(handle.read().decode("utf-8", "replace"))
     except (OSError, ValueError):
-        return None
+        return "unreadable", None
 
 
 def _kind(relpath):
@@ -177,56 +213,74 @@ def survivors(repo_root, settings_list):
     for label, settings in settings_list:
         for event in sorted(settings.get("hooks") or {}):
             for entry in (settings.get("hooks") or {}).get(event) or []:
+                if not isinstance(entry, dict):
+                    continue
                 matcher = entry.get("matcher")
-                if not (matcher or "").strip():
-                    hits = names
-                else:
-                    hits = [name for name in names
-                            if rp.matcher_covers_tool(matcher, name.split("__")[-1])[0]]
+                hits = [name for name in names if rp.matcher_fires_on(matcher, name)]
                 if not hits:
                     continue
-                scripts = " ".join(item.get("command", "") for item in entry.get("hooks") or [])
-                script = os.path.basename(scripts.replace("\\", "/").replace('"', " ").split()[-1])
-                named_old = rp.OLD_PREFIX in (matcher or "")
+                scripts = " ".join(item.get("command", "") if isinstance(item, dict) else ""
+                                   for item in entry.get("hooks") or [])
+                tokens = scripts.replace("\\", "/").replace('"', " ").split()
+                script = os.path.basename(tokens[-1]) if tokens else ""
                 # a hook that names RooSync tools outranks a catch-all; a PreToolUse one outranks the rest
-                rank = (0 if named_old else 1, 0 if event == "PreToolUse" else 1)
-                candidates.append((rank, "%s hooks.%s matcher=%r fires on %d RooSync tool(s), e.g. %s (%s)"
-                                   % (label, event, matcher, len(hits), hits[0], script)))
+                rank = (0 if rp.OLD_PREFIX in (matcher or "") else 1, 0 if event == "PreToolUse" else 1)
+                where = " (%s)" % script if script else ""
+                candidates.append((rank, "%s hooks.%s matcher=%r fires on %d RooSync tool(s), e.g. %s%s"
+                                   % (label, event, matcher, len(hits), hits[0], where)))
     hook = min(candidates)[1] if candidates else None
     return agent, command, hook
 
 
 def report(repo_root, settings_path, settings):
-    """The readiness of a seat: the repository grants, the seat settings and the project ones."""
-    repo = repo_findings(repo_root)
-    seat = []
+    """The readiness of a seat: the repository grants, the seat settings and the project ones.
+
+    ``findings`` are what would go quiet; ``warnings`` are reported but do not decide the
+    verdict: an entry of a provider profile that is not active today, a ``deny`` or an
+    ``ask`` of the old name, a file that cannot be parsed.
+    """
+    findings, warnings = repo_findings(repo_root)
     seat_settings = [(os.path.basename(settings_path), settings)]
-    seat.extend(settings_findings(settings, os.path.basename(settings_path)))
+    blocking, notes = settings_findings(settings, os.path.basename(settings_path))
+    findings.extend(blocking)
+    warnings.extend(notes)
     active = os.path.abspath(settings_path)
     for path in seat_settings_paths(settings_path):
         if os.path.abspath(path) == active:
             continue
-        content = read_settings(path)
-        if content is None:
-            continue
         label = os.path.basename(path)
+        status, content = read_settings(path)
+        if status == "absent":
+            continue
+        if status == "unreadable":
+            warnings.append("%s: cannot be parsed, its grants could not be verified" % label)
+            continue
         seat_settings.append((label, content))
-        seat.extend(settings_findings(content, label))
-    project = []
+        # a profile is swapped in place of settings.json: it is not active today, so it
+        # does not decide the verdict -- but it goes live the day the seat uses it.
+        blocking, notes = settings_findings(content, label)
+        warnings.extend(blocking)
+        warnings.extend(notes)
     project_settings = []
     for path in project_settings_paths(repo_root):
-        content = read_settings(path)
-        if content is None:
-            continue
         label = os.path.relpath(path, str(repo_root)).replace("\\", "/")
+        status, content = read_settings(path)
+        if status == "absent":
+            continue
+        if status == "unreadable":
+            warnings.append("%s: cannot be parsed, its grants could not be verified" % label)
+            continue
         project_settings.append((label, content))
-        project.extend(settings_findings(content, label))
+        blocking, notes = settings_findings(content, label)
+        findings.extend(blocking)
+        warnings.extend(notes)
     agent, command, hook = survivors(repo_root, seat_settings + project_settings)
     return {
         "repo_root": repo_root,
         "settings_path": settings_path,
-        "ready": not repo and not seat and not project,
-        "findings": repo + seat + project,
+        "ready": not findings,
+        "findings": findings,
+        "warnings": warnings,
         "survivors": {"agent": agent, "command": command, "hook": hook},
     }
 
@@ -242,6 +296,10 @@ def render(result):
     else:
         lines.append("## Nothing would go quiet after the switch")
     lines.append("")
+    if result.get("warnings"):
+        lines.append("## Warnings (%d, the verdict does not depend on them)" % len(result["warnings"]))
+        lines.extend("  - " + line for line in result["warnings"])
+        lines.append("")
     lines.append("## One of each a switched seat keeps using (closing criterion of #5914)")
     for label in ("agent", "command", "hook"):
         value = (result["survivors"] or {}).get(label)
