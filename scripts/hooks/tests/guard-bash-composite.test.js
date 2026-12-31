@@ -196,6 +196,9 @@ const DENY_V3 = [
   ["eval apres un prefixe VAR=valeur", 'X=1 eval "rm -f x"; git status'],
   ["eval dans une branche then", 'if true; then eval "rm -f x"; fi; git status'],
   ["eval d'un eval", "eval \"eval 'rm -f x'\"; git status"],
+  // Revue de #6037 : les deux lectures corrigees ne couvrent que leur cas.
+  ["rm reel apres un commit en here-document", 'git commit -m "$(cat <<\'EOF\'\nfix: x\nEOF\n)" && rm -f out.js'],
+  ["cd + rm dans une autre etape qu'un motif de grep", "cd x && grep -n 'rm -rf' fichier; rm -f y"],
 ];
 
 for (const [name, command] of DENY_V3) {
@@ -262,6 +265,26 @@ const PASS_V3 = [
   ["eval d'une variable (limite documentee)", 'eval "$CMD" && git status'],
   ["eval d'une substitution (limite documentee)", "eval \"$(echo 'rm -f x')\"; git status"],
   ["eval seul n'est pas une commande composee", 'eval "rm -f x"'],
+  // Revue de #6037 (ai-01, 31/12) : deux faux refus. Le MOTIF d'une recherche
+  // (`grep`, `rg`, `git grep`) est cherche, pas lance ; un here-document ouvert
+  // dans `"$( est un here-document — son corps n'est pas une commande.
+  ["cd + motif de grep entre guillemets", "cd x && grep -nE 'rm -rf|trap' fichier"],
+  ["cd + motif de rg", "cd x && rg -n 'rm -rf' src/"],
+  ["cd + motif de git grep", 'cd x && git grep -n "rm -rf" -- path'],
+  ["cd + motif de grep -e", "cd x && grep -e 'rm -rf' fichier"],
+  ["cd + motif de grep sous une enveloppe", "cd x && sudo grep -n 'rm -rf' fichier"],
+  [
+    "here-document ouvert dans \"$( : un guillemet du message ne ferme pas celui de -m",
+    'git commit -m "$(cat <<\'EOF\'\nfix: x\n\nThe log said "done; rm -f y" and stopped.\nEOF\n)"',
+  ],
+  // Même famille : une option de `git` à valeur séparée n'est pas une
+  // sous-commande (`git -C <chemin> grep`).
+  ["cd + motif de git -C grep", "cd x && git -C repo grep -n 'rm -rf' -- path"],
+  ["cd + motif de git --git-dir=valeur grep", 'cd x && git --git-dir=repo grep -n "rm -rf" -- path'],
+  ["cd + motif de git -C grep sous une enveloppe", "cd x && sudo git -C repo grep -n 'rm -rf' fichier"],
+  // La regle `git rm` (le mot `rm` d'une etape `git` n'est pas un `rm`) couvre
+  // aussi l'operande nomme `rm` d'une recherche git : aucun `rm` n'est execute.
+  ["cd + operande rm d'une recherche git (regle git rm)", "cd x && git -C repo grep -n motif rm fichier"],
 ];
 
 for (const [name, command] of PASS_V3) {
@@ -278,6 +301,12 @@ for (const [name, command] of PASS_V3) {
 for (const [name, command] of [
   ["cd + rm entre guillemets (bash -c)", 'cd x && bash -c "rm -f y"'],
   ["cd + here-document portant rm", "cd x && cat <<EOF\nrm -f y\nEOF\n"],
+  // La correction du here-document ouvert dans `"$( ne lève que le volet 3 :
+  // avec un `cd`, le volet 1 le lit encore sur le texte brut.
+  ["cd + here-document ouvert dans \"$( portant rm", 'cd x && git commit -m "$(cat <<\'EOF\'\nfix: x\n\nThe log said "done; rm -f y" and stopped.\nEOF\n)"'],
+  // Revue de #6037 : seul le MOTIF d'une recherche est couvert — un opérande
+  // suivant nommé `rm` reste lu.
+  ["cd + opérande de grep nommé rm (seul le motif est couvert)", "cd x && grep -n motif rm fichier"],
 ]) {
   const r = call("Bash", { command });
   check("refuse, volet 1 deny-wide: " + name, r.code === 2 && /#4243/.test(r.stderr), "exit=" + r.code);

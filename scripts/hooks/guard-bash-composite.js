@@ -66,6 +66,22 @@
 // Le volet 1, lui, reste lu sur le texte brut : un here-document ou un commentaire
 // qui porte `rm` est refuse des que la commande fait aussi un `cd`.
 //
+// Deux faux refus corriges le 31/12 (revue independante de #6037) :
+//   1. Le MOTIF d'une commande de recherche n'est pas une commande : `grep`,
+//      `egrep`, `fgrep`, `rg` et `git grep` ne lancent pas leur premier
+//      operande, elles le cherchent. `cd X && grep -nE 'rm -rf|trap' fichier`
+//      cherchait le TEXTE `rm`. Rejeu d'ai-01 sur son siege (rapporte) : 65
+//      commandes passees au refuse par le volet `cd`+`rm`, dont la plupart
+//      cherchaient le texte `rm`. Seul le MOTIF est couvert (le premier
+//      operande, ou l'argument de `-e`) ; les operandes suivants restent lus
+//      comme avant. Les options de `git` a valeur separee (`-C <chemin>`,
+//      `-c <expr>`) ne sont pas une sous-commande : `git -C repo grep` passe.
+//   2. Un here-document ouvert DANS `"$( … "` est un here-document : son corps
+//      est le message du commit, pas une commande. `git commit -m "$(cat
+//      <<'EOF' … EOF)"` : le guillemet du message fermait celui de `-m`, et la
+//      suite etait relue comme une commande (`; rm -f y`). Le volet 1, lui,
+//      refuse encore cette forme des que la commande fait un `cd`.
+//
 // Câblage (detail : docs/harness/reference/bash-composite-guard.md) :
 //   settings harness -> hooks.PreToolUse -> matcher "Bash"
 //   -> command : node <repo>/scripts/hooks/guard-bash-composite.js
@@ -161,21 +177,164 @@ function namesTarget(words) {
 // Les guillemets ne protegent pas — la cause de l'attente silencieuse n'est pas
 // isolee (#4243), le volet reste deny-wide. Seule exception (#6033) : le mot
 // `rm` nu d'une etape `git` est `git rm`, qui n'est pas `rm`.
+// Deuxieme exception (#6033, revue du 31/12) : le MOTIF d'une recherche n'est
+// pas une commande — voir `searchPatternRange`.
 function rmWordInStage(stage) {
   const words = stage.trim().split(/\s+/);
+  const pattern = searchPatternRange(words);
   let sawGit = false;
   for (let k = 0; k < words.length; k += 1) {
     const raw = words[k];
+    if (pattern && k >= pattern[0] && k < pattern[1]) continue;
     if (sawGit && raw === "rm") continue;
-    const bare = raw
-      .replace(/^["']+|["']+$/g, "")
-      .replace(/^\\+/, "")
-      .replace(/^\$?[({]+/, "")
-      .replace(/[)};,]+$/, "");
+    const bare = bareWord(raw);
     if (bare === "git") sawGit = true;
     if (bare === "rm" && namesTarget(words.slice(k + 1))) return true;
   }
   return false;
+}
+
+// Le mot BRUT, lu comme bash : guillemets et enveloppe otes.
+function bareWord(word) {
+  return word
+    .replace(/^["']+|["']+$/g, "")
+    .replace(/^\\+/, "")
+    .replace(/^\$?[({]+/, "")
+    .replace(/[)};,]+$/, "");
+}
+
+// Volet 1 : commandes dont le premier operande est un MOTIF de recherche, pas
+// une commande : `grep`, `egrep`, `fgrep`, `rg` (et `git grep`). Elles ne
+// lancent pas leur motif — elles le cherchent. Revue independante du 31/12
+// (mesure d'ai-01 sur son siege, rapportee) : 65 commandes passees au refuse,
+// dont la plupart, comme `cd X && grep -nE 'rm -rf|trap' fichier`.
+const SEARCH = /^(e?grep|fgrep|rg)$/;
+
+// Options de `git` qui prennent une valeur SEPAREE : leur valeur n'est pas une
+// commande (`git -C <chemin> grep` : `<chemin>` n'est pas une sous-commande).
+const GIT_VALUE_OPTS = new Set([
+  "C",
+  "c",
+  "namespace",
+  "exec-path",
+  "git-dir",
+  "work-tree",
+]);
+
+// [debut, fin) des mots bruts que couvre le MOTIF de la recherche de l'etape,
+// ou null (l'etape ne lance pas de recherche, ou son motif n'est pas lisible).
+function searchPatternRange(words) {
+  let sawGit = false;
+  let wrap = null;
+  let lead = 0;
+  let value = 0;
+  for (let k = 0; k < words.length; k += 1) {
+    const bare = bareWord(words[k]);
+    if (value > 0) {
+      value -= 1;
+      continue;
+    }
+    if (/^\d*[<>]$/.test(bare)) {
+      value = 1; // redirection nue : le mot suivant est sa cible
+      continue;
+    }
+    if (/^\d*[<>]/.test(bare)) continue;
+    if (NOT_A_COMMAND.test(bare)) continue; // prefixe VAR=valeur, `then`, `time`…
+    if (bare.startsWith("-")) {
+      const short = /^-([A-Za-z])(.*)$/.exec(bare);
+      if (wrap && short && wrap.value.includes(short[1]) && short[2] === "") {
+        value = 1;
+      } else if (sawGit) {
+        // Option de `git` a valeur separee : `-C <chemin>`, `-c <expr>`,
+        // `--namespace <nom>`… (la forme `--option=valeur` porte sa valeur).
+        const long = /^--([A-Za-z][A-Za-z-]*)$/.exec(bare);
+        const name = long ? long[1] : (short && short[2] === "" ? short[1] : null);
+        if (name && GIT_VALUE_OPTS.has(name)) value = 1;
+      }
+      continue;
+    }
+    if (wrap && lead > 0) {
+      lead -= 1;
+      continue;
+    }
+    const name = commandName(bare);
+    if (name === "") continue;
+    if (KEYWORD.test(name)) continue;
+    if (sawGit && name === "grep") return patternRange(words, k + 1);
+    if (name === "git") {
+      sawGit = true;
+      continue;
+    }
+    if (SEARCH.test(name)) return patternRange(words, k + 1);
+    if (isWrapper(name)) {
+      wrap = WRAPPER[name];
+      lead = wrap.lead;
+      continue;
+    }
+    return null;
+  }
+  return null;
+}
+
+// Le MOTIF d'une recherche : son premier operande (hors options et
+// redirections), ou l'argument de `-e`. Rend [debut, fin) en mots bruts.
+function patternRange(words, from) {
+  let k = from;
+  let value = 0;
+  while (k < words.length) {
+    const bare = bareWord(words[k]);
+    if (value > 0) {
+      value -= 1;
+      k += 1;
+      continue;
+    }
+    if (/^\d*[<>]$/.test(bare)) {
+      value = 1;
+      k += 1;
+      continue;
+    }
+    if (/^\d*[<>]/.test(bare)) {
+      k += 1;
+      continue;
+    }
+    if (bare.startsWith("-")) {
+      // `-e MOTIF` : le motif est l'argument de l'option.
+      const short = /^-([A-Za-z])(.*)$/.exec(bare);
+      if (short && short[1] === "e" && short[2] === "") {
+        return [k + 1, quotedEnd(words, k + 1)];
+      }
+      k += 1;
+      continue;
+    }
+    return [k, quotedEnd(words, k)];
+  }
+  return null;
+}
+
+// Fin (index exclu) de l'argument ouvert au mot `start` : jusqu'a la fermeture
+// de son guillemet, s'il en ouvre un.
+function quotedEnd(words, start) {
+  let quote = "";
+  for (let k = start; k < words.length; k += 1) {
+    const word = words[k];
+    for (let i = 0; i < word.length; i += 1) {
+      const c = word[i];
+      if (c === "\\" && quote !== "'") {
+        const next = word[i + 1];
+        if (next === undefined) break;
+        // Entre guillemets doubles, seuls `$ ` " \ echappent ; ailleurs, tout.
+        if (quote === "" || /[$`"\\]/.test(next)) i += 1;
+        continue;
+      }
+      if (quote === "") {
+        if (c === "'" || c === '"') quote = c;
+      } else if (c === quote) {
+        quote = "";
+      }
+    }
+    if (quote === "") return k + 1;
+  }
+  return words.length;
 }
 
 // Les mots d'une etape, decoupes hors guillemets, resolus comme le fait bash :
@@ -377,6 +536,19 @@ function arithmeticEnd(line, start) {
   return line.length;
 }
 
+// Index du `$(` ouvert dans `[from, fin)` que sa parenthese ne ferme pas sur la
+// ligne : le plus profond (le dernier), ou -1. Un `$(` echappe (`\$(`) reste un
+// litteral.
+function unclosedSubstitution(line, from) {
+  let open = -1;
+  for (let i = from; i < line.length - 1; i += 1) {
+    if (line[i] !== "$" || line[i + 1] !== "(") continue;
+    if (i > 0 && line[i - 1] === "\\") continue;
+    if (closingParen(line, i + 1) >= line.length) open = i;
+  }
+  return open;
+}
+
 function scanLine(line) {
   let text = "";
   const hereDocs = [];
@@ -396,6 +568,15 @@ function scanLine(line) {
         j += 1;
       }
       text += line.slice(i, Math.min(j + 1, line.length));
+      // #6033 (revue du 31/12) : un here-document ouvert DANS une substitution
+      // portee par un guillemet non ferme (`git commit -m "$(cat <<'EOF'`) est un
+      // here-document : son corps est le message, pas une commande. Sans cette
+      // lecture, le guillemet du message fermait celui de `-m` et la suite etait
+      // relue comme une commande (`; rm -f y`).
+      if (c === '"' && j >= line.length) {
+        const open = unclosedSubstitution(line, i + 1);
+        if (open !== -1) hereDocs.push(...scanLine(line.slice(open)).hereDocs);
+      }
       i = j + 1;
     } else if (c === "\\" && i + 1 < line.length) {
       text += line.slice(i, i + 2);
