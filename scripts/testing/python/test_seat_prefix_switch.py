@@ -274,7 +274,8 @@ class SettingsTest(unittest.TestCase):
         self.assertIn("is asked for", warnings[0])
 
     def test_a_hook_entry_without_a_command_does_not_crash(self):
-        # A hook entry with no command at all: the checker must say what it can, not die.
+        # A hook entry with no command at all: the checker must say what it can, not die,
+        # and a hook that runs nothing is not a survivor.
         settings = {"hooks": {"PreToolUse": [{"matcher": None}]}}
         found, _warnings = seat.settings_findings(settings)
         self.assertEqual(found, [])
@@ -282,7 +283,7 @@ class SettingsTest(unittest.TestCase):
                                               [("settings.json", settings)])
         self.assertIsNone(agent)
         self.assertIsNone(command)
-        self.assertIn("hooks.PreToolUse", hook)
+        self.assertIsNone(hook)
 
     def test_a_malformed_hook_entry_is_reported_and_not_read(self):
         settings = {"hooks": {"PreToolUse": ["not an object"]}}

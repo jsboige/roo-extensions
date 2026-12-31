@@ -194,6 +194,7 @@ def survivors(repo_root, settings_list):
 
     A candidate is kept when its list grants, or its matcher fires on, a RooSync tool under
     a new prefix or through a new wildcard -- the names the seat serves after the switch.
+    A hook with no command is not kept: a hook that runs nothing is not a survivor.
     """
     agent = command = None
     for relpath, key, items in rp.iter_grant_lists(repo_root):
@@ -222,7 +223,10 @@ def survivors(repo_root, settings_list):
                 scripts = " ".join(item.get("command", "") if isinstance(item, dict) else ""
                                    for item in entry.get("hooks") or [])
                 tokens = scripts.replace("\\", "/").replace('"', " ").split()
-                script = os.path.basename(tokens[-1]) if tokens else ""
+                if not tokens:
+                    # a hook with no command does nothing: it is not a survivor
+                    continue
+                script = os.path.basename(tokens[-1])
                 # a hook that names RooSync tools outranks a catch-all; a PreToolUse one outranks the rest
                 rank = (0 if rp.OLD_PREFIX in (matcher or "") else 1, 0 if event == "PreToolUse" else 1)
                 where = " (%s)" % script if script else ""
