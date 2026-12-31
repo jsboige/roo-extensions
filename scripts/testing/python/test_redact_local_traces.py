@@ -1680,7 +1680,8 @@ class StreamPathTests(unittest.TestCase):
         """Le point du chemin en flux (#6011, attendus 1 et 4 du dispatch) : une trace
         plus grosse que la memoire qu'elle a le droit d'occuper est caviardee — une
         ligne de 64 Mio sans fin de ligne comprise — et le PIC de memoire du
-        processus reste sous la MOITIE du fichier, borne posee par ce test. Le
+        processus depasse celui d'un temoin de quelques octets de moins du QUART
+        du fichier (32 Mio), borne posee par ce test. Le
         chemin court, sur ce meme fichier, tient le fichier entier plusieurs fois
         (mesures du 31/12/2026 : 663 Mio sous Windows par l'organe d'avant, 662 Mio
         sous Linux). Seuil par defaut : 128 Mio
@@ -1703,6 +1704,15 @@ class StreamPathTests(unittest.TestCase):
         with open(target, "wb") as handle:
             handle.write(buf)
         del buf
+
+        # Le plancher de l'interpreteur depend du siege (11 a 72 Mio mesures le
+        # 31/12/2026) : le pic se compare a celui du meme organe sur un temoin de
+        # quelques octets, pas a une valeur absolue.
+        witness = self.tmp / "witness.jsonl"
+        witness.write_bytes(b"rien\n")
+        code, _, err, floor = self.run_measured("--secrets-file", self.keyring, witness)
+        self.assertEqual((code, err), (0, ""))
+        witness.unlink()
 
         code, out, err, peak = self.run_measured(
             "--secrets-file", self.keyring, "--max-size-mb", "200", target,
@@ -1727,7 +1737,9 @@ class StreamPathTests(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in self.tmp.iterdir()),
                          ["big.jsonl", "corpus", "keys.env", "manifest.json"])
         self.assert_no_value(out)
-        self.assertLess(peak, size // 2, "pic de memoire du processus : %.1f Mio" % (peak / mib))
+        self.assertLess(peak - floor, size // 4,
+                        "pic de memoire du processus : %.1f Mio, temoin : %.1f Mio"
+                        % (peak / mib, floor / mib))
 
     def test_stream_rehearse_masks_only_the_copies(self):
         root = self.tmp / "flux"
