@@ -97,6 +97,8 @@ URL_SECRET_PARAMS = frozenset({"password", "passwd", "pwd", "secret", "token",
 HEADER_LINE = re.compile(r"^([A-Za-z][A-Za-z0-9_-]*):(?!//)\s*(\S.*)$")
 HEADER_BREAK = re.compile(r"\r\n|\n|\r|\\r\\n|\\n")
 AUTH_SCHEME = re.compile(r"^(?:Bearer|Basic|Token|ApiKey)\s+(\S+)$", re.I)
+# Hors d'un en-tete nomme, `Bearer` seul : « Basic » et « Token » sont des mots courants.
+BARE_BEARER = re.compile(r"^Bearer\s+(\S+)$", re.I)
 NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]*$")
 # Une valeur qui fait plus du quart d'un fichier : le sha256 complet du fichier
 # vaut presque celui de la valeur — qui le lit pourrait y confirmer un candidat.
@@ -310,7 +312,7 @@ def header_secret_parts(value):
         line = line.strip()
         header = HEADER_LINE.match(line)
         if header is None:
-            tag, body = "authorization", AUTH_SCHEME.match(line)
+            tag, body = "authorization", BARE_BEARER.match(line)
             if body is None:
                 continue
         elif SECRET_LIKE_NAME.search(header.group(1)):

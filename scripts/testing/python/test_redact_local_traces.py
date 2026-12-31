@@ -2279,6 +2279,8 @@ class StreamPathTests(unittest.TestCase):
             # rien a deriver : etiquette, valeur nue, URL, en-tete vide
             "X-Machine: seat": [], "sk-valeur-nue": [], "3000": [], "X-Api-Key:": [],
             "https://h/x": [], "keystore://u@h/x": [],
+            # un reglage en toutes lettres n'est pas un en-tete
+            "Basic formatting": [], "Token expiration": [],
         }
         for value, expected in cases.items():
             with self.subTest(value=value):
