@@ -591,19 +591,29 @@ def _control_ratio(text):
     return _count_controls(text) / len(text) if text else 0.0
 
 
-def decode_text(raw):
+def _is_jsonl(path):
+    """Une trace `.jsonl` s'ecrit ligne a ligne : un arret brutal de la machine y
+    laisse un trou d'octets NUL au milieu d'un texte par ailleurs intact (#5917).
+    Ailleurs, un octet NUL reste la marque d'un binaire."""
+    return Path(path).suffix.lower() == ".jsonl"
+
+
+def decode_text(raw, holes=False):
     """bytes -> (texte, encodeur, encodage). Refuse binaire et encodage inconnu :
     sans BOM, un fichier n'est rendu que si decoder puis encoder redonne ses
-    octets exacts — il sera reecrit octet pour octet, masques mis a part."""
+    octets exacts — il sera reecrit octet pour octet, masques mis a part.
+    `holes` (voir `_is_jsonl`) : un octet NUL est admis dans de l'UTF-8 strict,
+    sous la meme borne de caracteres de controle que le reste."""
     if raw.startswith(UTF8_BOM):
         return _decode_with_bom(raw[3:], "utf-8", UTF8_BOM)
     if raw.startswith(UTF16LE_BOM) and not raw.startswith(b"\xff\xfe\x00\x00"):
         return _decode_with_bom(raw[2:], "utf-16-le", UTF16LE_BOM)
     if raw.startswith(UTF16BE_BOM):
         return _decode_with_bom(raw[2:], "utf-16-be", UTF16BE_BOM)
-    if b"\x00" in raw:
+    nul = b"\x00" in raw
+    if nul and not holes:
         raise Refused("binaire (octet NUL)")
-    for codec in ("utf-8", "cp1252", "latin-1"):
+    for codec in ("utf-8",) if nul else ("utf-8", "cp1252", "latin-1"):
         try:
             text = raw.decode(codec)
         except UnicodeDecodeError:
@@ -613,7 +623,7 @@ def decode_text(raw):
         if text.encode(codec) != raw:
             raise Refused("encodage non reversible")
         return text, (lambda t, c=codec: t.encode(c)), codec
-    raise Refused("binaire ou encodage inconnu")
+    raise Refused("binaire (octet NUL)" if nul else "binaire ou encodage inconnu")
 
 
 def _decode_with_bom(body, codec, bom):
@@ -791,10 +801,12 @@ def _scan_stream(path, needles):
         head = fh.read(4)
     bom = _bom_of(head)
     candidates = [bom] if bom else [(codec, 0, b"") for codec in ("utf-8", "cp1252", "latin-1")]
+    holes = _is_jsonl(path)
     for codec, bom_len, bom_bytes in candidates:
         try:
             digest, size, chars, controls, counts = _stream_pass(
-                path, codec, bom_len, bom_bytes, needles, check_nul=bom is None)
+                path, codec, bom_len, bom_bytes, needles,
+                check_nul=bom is None and not (holes and codec == "utf-8"))
         except UnicodeDecodeError:
             if bom is not None:
                 raise Refused("texte illisible (BOM %s, octets invalides)" % codec)
@@ -1143,7 +1155,7 @@ def plan_file(path, kind, skip, ordered, tracker, max_bytes, keyring_paths, stre
 
     entry["bytes_before"] = len(raw)
     try:
-        text, encode, codec = decode_text(raw)
+        text, encode, codec = decode_text(raw, _is_jsonl(path))
     except Refused as exc:
         # Pas d'empreinte : le contenu n'a pas pu etre lu, on ne sait pas s'il
         # est domine par une valeur.
@@ -1251,7 +1263,7 @@ def commit_file(entry, plan, backup_dir=None):
         return
     entry["bytes_after"] = len(after)
     try:
-        after_text, _, _ = decode_text(after)
+        after_text, _, _ = decode_text(after, _is_jsonl(path))
     except Refused:
         remaining = entry["occurrences_total"]
     except Exception as exc:
@@ -1562,7 +1574,7 @@ def rehearse_tree(entries, plans, side, targets):
             continue
         if not plan.get("stream"):
             try:
-                after_text, _, _ = decode_text(after)
+                after_text, _, _ = decode_text(after, _is_jsonl(copy))
             except Refused:
                 remaining, reread_ok = entry["occurrences_total"], False
             else:

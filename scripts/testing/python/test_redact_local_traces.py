@@ -1655,6 +1655,60 @@ class StreamPathTests(unittest.TestCase):
                              ("refused", reason), name)
             self.assertEqual(stream[2][name], fixtures[name], name)  # refuse = intact
 
+    def test_a_jsonl_trace_with_a_hole_left_by_a_crash_is_masked(self):
+        """Mesure le 31/12 sur ai-01 : deux conversations de 0,5 et 2,4 Go, un seul
+        trou de 1 655 et 2 564 octets NUL chacune, toutes les autres lignes lisibles,
+        16 cles dedans — refusees « binaire ». Le trou est rendu tel quel ; un NUL
+        reste un refus hors d'un `.jsonl`, hors de l'UTF-8, ou quand il domine."""
+        line = lambda text: json.dumps({"text": text}).encode("utf-8") + b"\n"
+        hole = b"\x00" * 40
+        holed = (line(FILLER * 9) + line("avant " + ALPHA) + hole + line("apres " + BRAVO)
+                 + line("accentu\u00e9 " + FILLER * 9))
+        fixtures = {
+            "trouee.jsonl": holed, "MAJUSCULES.JSONL": holed,
+            "trouee.txt": holed, "trouee.json": holed,
+            "latin.jsonl": b"caf\xe9 " + holed,
+            "vide.jsonl": line(ALPHA) + b"\x00" * 4000,
+        }
+
+        def build(root):
+            for name, data in fixtures.items():
+                self.write(root / name, data)
+
+        short, stream = self.run_both(build)
+        self.assertEqual((short[0], stream[0]), (5, 5))  # les refus restent dits
+        self.assert_coherent(stream[1], "apply")
+        self.assertEqual(self.entries_of(stream[1], self.tmp / "flux"),
+                         self.entries_of(short[1], self.tmp / "court"))
+        self.assertEqual(stream[2], short[2])
+        entries = self.entries_of(short[1], self.tmp / "court")
+        for name, data in fixtures.items():
+            entry, after = entries[name], short[2][name]
+            with self.subTest(name=name):
+                if name in ("trouee.jsonl", "MAJUSCULES.JSONL"):
+                    self.assertEqual((entry["status"], entry["encoding"], entry["occurrences_total"]),
+                                     ("redacted", "utf-8", 2))
+                    self.assertEqual(after, data
+                                     .replace(BRAVO.encode(), b"[REDACTED:DEMO_TOKEN_BRAVO]")
+                                     .replace(ALPHA.encode(), b"[REDACTED:DEMO_KEY_ALPHA]"))
+                    self.assertEqual(after.count(b"\x00"), len(hole))
+                else:
+                    reason = ("binaire (caracteres de controle)" if name == "vide.jsonl"
+                              else "binaire (octet NUL)")
+                    self.assertEqual((entry["status"], entry["reason"]), ("refused", reason))
+                    self.assertEqual(after, data)  # refuse = intact
+
+        # l'essai a blanc relit sa copie avec la meme regle
+        root = self.tmp / "repetition"
+        build(root)
+        code, _, _ = self.run_organ("--secrets-file", self.keyring, root, "--rehearse",
+                                    self.tmp / "essai", "--manifest", self.manifest_path)
+        entry = self.entry(json.loads(self.manifest_path.read_text(encoding="utf-8")),
+                           root / "trouee.jsonl")
+        self.assertEqual((code, entry["status"]), (5, "would-redact"))
+        self.assertEqual((entry["rehearsal"]["occurrences_after"], entry["rehearsal"]["reread_ok"]),
+                         (0, True))
+
     CHUNK_SIZES = (1, 2, 3, 4, 5, 7, 13, 27, 28, 29, 33, 34, 35, 55, 56, 57, 64, 100, 4096)
 
     def _assert_stream_matches_the_short_path_for_every_chunk_size(self, label, data):
@@ -2108,11 +2162,11 @@ class StreamPathTests(unittest.TestCase):
         court = self.write(self.corpus / "court.log", FILLER * 2 + f"cle={ALPHA}\n")
         real_decode, calls = rlt.decode_text, []
 
-        def decode_then_fail(raw):
+        def decode_then_fail(raw, *holes):
             calls.append(1)
             if len(calls) > 1:
                 raise MemoryError
-            return real_decode(raw)
+            return real_decode(raw, *holes)
 
         with patch.object(rlt, "decode_text", side_effect=decode_then_fail):
             short_entry = rlt.process_file(court, "file", None, self.ORDERED, rlt.Tracker(),

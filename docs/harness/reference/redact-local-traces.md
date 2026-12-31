@@ -1,7 +1,7 @@
 # Organe de caviardage des traces locales — `redact-local-traces.py` (#5156, #5917, #6011)
 
 **Script :** [`scripts/security/redact-local-traces.py`](../../../scripts/security/redact-local-traces.py)
-**Tests :** [`scripts/testing/python/test_redact_local_traces.py`](../../../scripts/testing/python/test_redact_local_traces.py) — 87 cas (85 exécutés, 2 ignorés selon la plateforme), stdlib `unittest`, exécutés en CI (job `scheduling-harness`, étape « Run python unit tests »)
+**Tests :** [`scripts/testing/python/test_redact_local_traces.py`](../../../scripts/testing/python/test_redact_local_traces.py) — 88 cas (86 exécutés, 2 ignorés selon la plateforme), stdlib `unittest`, exécutés en CI (job `scheduling-harness`, étape « Run python unit tests »)
 **Origine :** issues #5156 puis #5361 ; décision user du 06/12/2026 (arbitrage en bloc, décision transversale n° 1) : pas de rotation sans fuite avérée sur une surface publique ; le ménage des traces locales se fait par **caviardage** — remplacer la valeur par un masque, ni supprimer ni chiffrer. Extension #5917 (29/12/2026) : même organe, trois capacités — essai à blanc sur copie, sauvegarde vérifiée, formes échappées d'un JSON. Extension #6011 (31/12/2026) : le **chemin en flux** (un transcript de plusieurs gigaoctets n'est jamais tenu en mémoire) et un manifeste qui dit ce qui est établi quand le geste ne va pas au bout. Extension #5917 (31/12/2026) : la **forme base64** d'une valeur, et un passage rapide sur un fichier propre.
 
 ---
@@ -82,7 +82,7 @@ Un refus est compté, motivé et entraîne un code de sortie non nul ; le reste 
 
 | Refus | Pourquoi |
 | --- | --- |
-| fichier binaire (octet NUL, caractères de contrôle, encodage inconnu ou non réversible) | réécrire à l'aveugle corromprait le fichier |
+| fichier binaire (octet NUL, caractères de contrôle, encodage inconnu ou non réversible) | réécrire à l'aveugle corromprait le fichier. **Une trace `.jsonl` trouée n'est pas un binaire** (#5917) : un arrêt brutal de la machine y laisse une suite d'octets NUL. Elle est traitée, trou rendu tel quel, si elle est en UTF-8 strict et si les caractères de contrôle, trou compris, ne dépassent pas 5 % |
 | fichier suivi par git (dont sous-module) | un fichier versionné se corrige par une PR, pas par réécriture sur une branche partagée |
 | intérieur de `.git` | réécrire un dépôt est interdit |
 | dépôt nu ou miroir (pas d'arbre de travail : disposition `HEAD` + `objects/` + `refs/`, ou `git rev-parse --git-dir` qui répond là où `--show-toplevel` échoue) | même motif : sa `config` est celle d'un dépôt |
@@ -188,6 +188,8 @@ Un code `6` l'emporte sur les autres statuts ; un `3` l'emporte sur un `2`, qui 
 31/12/2026, clés d'en-têtes HTTP (#5917) : **81 cas, 79 exécutés, 2 ignorés** sous Windows 11. Les **3 cas nouveaux** échouent sur la tête précédente `a427eb75`. Défaut rejoué avec une fausse clé, `--from-env` sur une variable `Authorization: Bearer <clé>` + une étiquette, trace portant la clé deux fois : l'organe d'avant rend **`[CLEAN]`, 0 occurrence, code 0** ; la correction en trouve 2. Trouvé en relisant le compte rendu de la lane `myia-po-2025:2025-Epita-Intelligence-Symbolique` : une de ses mesures cherchait l'en-tête avec son schéma au lieu de la clé, et sous-comptait.
 
 31/12/2026, forme base64 et vitesse (#5917) : **87 cas, 85 exécutés, 2 ignorés** sous Windows 11 (Python 3.14.3) ; **OK sous WSL Ubuntu (Python 3.12.3), 1 ignoré**. Cinq des **6 cas nouveaux** échouent sur la tête précédente `b77deb8b` ; le sixième (caractères de contrôle) passe avant et après : il prouve que le compteur commun garde la même définition. Vingt-deux défauts introduits à dessein : 21 font échouer un test ; le dernier retire seulement le raccourci de vitesse du chemin court, sans changer aucun résultat. Trouvé par la lane `myia-ai-01:nanoclaw` : trois de ses fichiers, déclarés propres, portaient encore une clé d'en-tête en base64. Vitesse sur de vraies traces propres, 30 valeurs fictives, mêmes fichiers avant et après : **1,6 → 22 Mo/s** sur 141 Mo (chemin en flux : l'expression à trente valeurs ne tourne plus que sur un bloc qui en porte une), **7,2 → 28 Mo/s** sur 59 Mo (chemin court : la présence est d'abord cherchée dans les octets), alors que quatre fois plus de formes sont cherchées. Sur un fichier dont **chaque** bloc porte une valeur, c'est l'inverse : deux à trois fois plus lent. Équivalence : 60 vraies traces copiées, dix mots courants pris comme valeurs (125 552 occurrences), les deux chemins — mêmes statuts, comptes et octets que l'organe d'avant, 120 fois sur 120.
+
+31/12/2026, trace `.jsonl` trouée (#5917) : **88 cas, 86 exécutés, 2 ignorés** sous Windows 11. Le cas nouveau échoue sur la tête précédente `d0b1e8d5`. Trouvé en masquant `myia-ai-01` : deux conversations de 0,5 et 2,4 Go, 16 clés, refusées « binaire (octet NUL) » pour un seul trou chacune (1 655 et 2 564 octets), alors que toutes leurs autres lignes se lisent en JSON.
 
 Trois défauts trouvés avant la livraison #5156, à l'essai ou en relecture : un compte de cibles qui affichait une liste ; un `--manifest` qui pouvait viser un fichier de clés ; une sauvegarde `.env.bak-*` refusée comme fichier vivant — ce dernier point est **inversé par #5361** (une sauvegarde de trousseau est désormais refusée, cf. « Ce qui est refusé »).
 
