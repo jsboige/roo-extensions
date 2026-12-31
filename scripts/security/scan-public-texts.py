@@ -34,6 +34,8 @@ ROOT = Path(__file__).resolve().parents[2]
 REPOS = ("jsboige/roo-extensions", "jsboige/jsboige-mcp-servers")
 KEY_FILES = ("mcps/internal/servers/roo-state-manager/.env", "mcps/internal/servers/sk-agent/.env",
              "docker/mcp-proxy/.env")
+# Other lanes' keys, as `NAME FINGERPRINT` lines: this seat looks for them without holding them.
+FINGERPRINT_FILE = Path.home() / ".roo-state-manager/key-fingerprints.txt"
 LISTS = (("issue", "issues?state=all&"), ("comment", "issues/comments?"),
          ("review line", "pulls/comments?"))
 MIN_KNOWN = 12
@@ -46,6 +48,8 @@ SAMPLE = re.compile(r"x{4,}|\*{3,}|\.\.\.|0123|1234|abcd|fake", re.I)
 DIGEST = re.compile(r"sha-?(?:1|256|512)|hash|digest|empreinte|fingerprint", re.I)
 SECRET_WORD = re.compile(r"key|cl[ée]|token|secret|passw|bearer|authorization|credential", re.I)
 CONTEXT = 40
+RUN = re.compile(r"[^\s\"'`<>()\[\]{},;|\\]{12,}")
+CUT = re.compile(r"[=:&?/@]")
 # (name, pattern, needs a secret word just before). Every repetition is bounded.
 SHAPES = (
     ("prefixed", re.compile(
@@ -87,11 +91,40 @@ def known_values(paths):
             if len(value) >= MIN_KNOWN and not PLACEHOLDER.search(value)}
 
 
-def look(text, known):
+def known_fingerprints(path):
+    """({fingerprint: name}, unreadable lines) from a file of `NAME FINGERPRINT` lines."""
+    marks, bad = {}, 0
+    for line in Path(path).read_text(encoding="utf-8-sig").splitlines():
+        parts = line.split()
+        if not parts or parts[0].startswith("#"):
+            continue
+        if len(parts) == 2 and re.fullmatch(r"[0-9a-fA-F]{8,64}", parts[1]):
+            marks[parts[1][:8].lower()] = parts[0]
+        else:
+            bad += 1
+    return marks, bad
+
+
+def words(text):
+    """The pieces of a text that may be a whole key, with and without the punctuation around them."""
+    pieces = set()
+    for run in RUN.findall(text):
+        pieces.update((run, *CUT.split(run)))
+        first = CUT.search(run)
+        if first:
+            pieces.add(run[first.end():])
+    pieces |= {piece.strip(".*_-!~") for piece in pieces}
+    return {piece for piece in pieces if len(piece) >= MIN_KNOWN}
+
+
+def look(text, known, marks=None):
     """[(kind, name, fingerprint)] for one text, each value once."""
     text = text or ""
     held = [v for v in known if v in text]
     found = {fingerprint(v): ("KNOWN", known[v]) for v in held}
+    if marks:
+        for fp in {fingerprint(word) for word in words(text)} & set(marks):
+            found.setdefault(fp, ("KNOWN", marks[fp]))
     for name, pattern, needs_word in SHAPES:
         for match in pattern.finditer(text):
             value = match.group(match.lastindex or 0)
@@ -124,7 +157,7 @@ def gh_page(path, attempts=3, wait=20, limit=120):
     return None
 
 
-def scan(repos, known, since, page=None):
+def scan(repos, known, since, page=None, marks=None):
     """(finds, texts read, pages lost). A lost page ends its list: the next ones cannot be trusted."""
     page = page or gh_page
     finds, texts, lost = [], 0, 0
@@ -142,7 +175,7 @@ def scan(repos, known, since, page=None):
                 for row in rows:
                     texts += 1
                     text = f"{row.get('title') or ''}\n{row.get('body') or ''}"
-                    finds += [(row.get("html_url", "?"), *hit) for hit in look(text, known)]
+                    finds += [(row.get("html_url", "?"), *hit) for hit in look(text, known, marks)]
                 if len(rows) < PER_PAGE:
                     break
                 number += 1
@@ -155,6 +188,9 @@ def main(argv=None):
     parser.add_argument("--days", type=float, default=2, help="texts changed in the last N days (2)")
     parser.add_argument("--full", action="store_true", help="every text, whatever its date")
     parser.add_argument("--secrets-file", action="append", help="NAME=VALUE file, repeatable")
+    parser.add_argument("--fingerprints-file", help=f"NAME FINGERPRINT file ({FINGERPRINT_FILE})")
+    parser.add_argument("--print-fingerprints", action="store_true",
+                        help="print this seat's NAME FINGERPRINT lines, read nothing else")
     args = parser.parse_args(argv)
     if args.days <= 0:
         parser.error("--days must be above 0")  # a window in the future reads nothing and looks clean
@@ -168,18 +204,29 @@ def main(argv=None):
             known = known_values(files)
         except Exception as exc:  # the type only: a loader's message may quote what it read
             print(f"[INSTRUMENT] key file unreadable: {type(exc).__name__}")
+    if args.print_fingerprints:
+        print("\n".join(sorted(f"{name} {fingerprint(value)}" for value, name in known.items())))
+        return 0 if known else 1
+    marks, bad = {}, 0
+    listed = args.fingerprints_file or (FINGERPRINT_FILE if FINGERPRINT_FILE.is_file() else None)
+    if listed:
+        try:
+            marks, bad = known_fingerprints(listed)
+        except (OSError, ValueError) as exc:
+            bad = 1
+            print(f"[INSTRUMENT] fingerprint file unreadable: {type(exc).__name__}")
     since = None
     if not args.full:
         since = (datetime.now(timezone.utc) - timedelta(days=args.days)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    finds, texts, lost = scan(args.repo or REPOS, known, since)
+    finds, texts, lost = scan(args.repo or REPOS, known, since, marks=marks)
     for url, kind, name, fp in finds:
         print(f"[{kind}] {name} {fp} {url}")
     print(f"{texts} texts read ({'all' if args.full else 'since ' + since}), {len(known)} known values, "
-          f"{len(finds)} finds, {lost} lists cut short")
+          f"{len(marks)} fingerprints ({bad} lines unread), {len(finds)} finds, {lost} lists cut short")
     if finds:
         return 2
-    if lost or not known:
+    if lost or bad or not known:
         print("[INSTRUMENT] incomplete: this is not a clean result")
         return 1
     return 0

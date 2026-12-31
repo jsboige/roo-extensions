@@ -12,8 +12,18 @@ python scripts/security/scan-public-texts.py --full     # every text, about 450 
 the place before acting. The output holds places, names and fingerprints, never a value. Exit 1 means
 the reading was incomplete or no key file was found: it is not a clean result.
 
-Each seat knows only its own keys, so a seat with other key files finds other leaks:
-`--secrets-file <file>`.
+## Keys this seat does not hold
+
+A key without a recognisable shape (a bare 32-character vLLM key, for instance) is found only by a
+seat that knows it. A lane shares fingerprints instead of values, by RooSync message:
+
+```text
+python scripts/security/scan-public-texts.py --print-fingerprints [--secrets-file <file>]
+```
+
+The seat that scans adds these `NAME FINGERPRINT` lines to `~/.roo-state-manager/key-fingerprints.txt`
+(read by default; `--fingerprints-file` names another one). A fingerprint is the first 8 characters of
+the value's sha256; a value under 12 characters is not looked for. Keep the list off GitHub.
 
 ## What to do with a find
 
