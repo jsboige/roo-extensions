@@ -8,7 +8,8 @@
     (isApiErrorMessage":true + the OAuth message) must match, a quoted dashboard
     citation of the same message must not (measured 2026-08-27: 28 raw hits on web1
     were 26 citations + 2 real errors — a naive grep overcounts 10x). Also guards the
-    last mile: both executor entry points (skill + command) must instruct the cycle
+    last mile: the executor entry point (the skill; the command points at it
+    since #5627) must instruct the cycle
     to relay the emitted WARN to the workspace dashboard.
 #>
 
@@ -76,14 +77,16 @@ Describe 'Executor pre-flight OAuth expiry detection (#3169)' {
         $oauthBlock.Value | Should -Not -Match 'exit [1-9]'
     }
 
-    It 'routes the OAUTH-EXPIRED warning to a dashboard relay in both executor entry points' {
+    It 'routes the OAUTH-EXPIRED warning to a dashboard relay in the executor entry point, and the command hands over to it' {
         # Last mile of option (b): the WARN becomes a visible signal only once the
-        # executor skill/command instruct the cycle to relay it to the workspace
+        # executor skill instructs the cycle to relay it to the workspace
         # dashboard — the pre-flight emission alone stays in local output, which
         # no other machine and no coordinator reads.
+        # #5627 : one carrier. [OAUTH-EXPIRED] was demanded of both files; the
+        # WARN was demanded under two spellings, both kept on the skill.
         $skill | Should -Match '\[OAUTH-EXPIRED\]'
-        $command | Should -Match '\[OAUTH-EXPIRED\]'
         $skill | Should -Match 'tag `WARN`'
-        $command | Should -Match '\[WARN\]'
+        $skill | Should -Match '\[WARN\]'
+        $command | Should -Match 'skills[\\/]executor[\\/]SKILL\.md'
     }
 }

@@ -178,7 +178,7 @@ gardes #2185 (cap IDLE 3) et le re-arm cron/WAKE restent la cadence locale de ro
 | `scripts/scheduling/pick_idle_grain.py` | Picker 3 urnes (grain/umbrella/delivered), --limit 300, graine machine+creneau (#4103) ou --seed explicite, --top K sans remise, saut claims (ADR 017) + etiquettes myia-*, collecte REST, verdict ALL_CLAIMED, fail-closed ERROR exit 2 |
 | `scripts/scheduling/test_cycle_end.py` | Test-resultat flotte : PASS si 0 backlog grain OU >0 livraison ; FAIL exit 1 ; ERROR exit 2 |
 | `.claude/skills/executor/SKILL.md` | Sections picker + « Test de fin de cycle » : invoquer le test avant I1-I8 |
-| `.claude/commands/executor.md` | Section picker : commande canonique et exemple sortie |
+| `.claude/commands/executor.md` | Section picker : commande canonique et exemple sortie — devenu un pointeur vers le skill (#5627) ; texte d'origine conservé dans [`executor-command-legacy.md`](../reference/executor-command-legacy.md) |
 | `scripts/testing/python/test_lane_antitarissement.py` | Tests unitaires (unittest, mock subprocess) : pannes gh, UTF-8, verdicts/exit codes |
 | `scripts/testing/unit/lane-antitarissement.Tests.ps1` | Garde Pester (contenu + invocation des tests Python) — câblée au job CI `unit-pester` |
 

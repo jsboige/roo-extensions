@@ -10,6 +10,10 @@ Les liens markdown relatifs sont re-ancres sur ce dossier ; rien d'autre n'a cha
 
 **Skill aminci (source operatoire) :** [`../../../.claude/skills/executor/SKILL.md`](../../../.claude/skills/executor/SKILL.md)
 
+**Ancienne commande, mot pour mot :** [`executor-command-legacy.md`](executor-command-legacy.md) — l'archive
+de la commande `/executor` avant qu'elle ne devienne un simple pointeur (#5627, 31/12/2026). Ce
+document et celui-la sont deux archives : le **skill** est le porteur unique du contrat.
+
 **Regle de la passe** (precedent #5039) : on retire du skill le recit, les mesures datees, les
 attributions et les rationaux ; jamais un imperatif. Le skill garde la commande, la regle et le
 pointeur ; ce document garde tout le contexte.

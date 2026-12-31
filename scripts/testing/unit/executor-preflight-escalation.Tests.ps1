@@ -72,14 +72,17 @@ Describe 'Executor exit-10 absorbing-form escalation (#3605)' {
         $catchClear | Should -BeGreaterThan -1
     }
 
-    It 'documents the N=3 conduct in both executor entry points' {
-        foreach ($entryPoint in @($skill, $command)) {
-            $entryPoint | Should -Match '\[ESCALATE\]'
-            $entryPoint | Should -Match '\[SHORT-CYCLE\]'
-            $entryPoint | Should -Match '3'
-        }
+    It 'documents the N=3 conduct in the executor entry point, and the command hands over to it' {
+        # #5627 : one carrier. The three banners and the N=3 form were demanded
+        # of the skill and of the command alike; they are demanded of the skill,
+        # and the command is demanded to point at it.
+        $skill | Should -Match '\[ESCALATE\]'
+        $skill | Should -Match '\[SHORT-CYCLE\]'
+        $skill | Should -Match '\[RESTART-REQUIRED\]'
         $skill | Should -Match ' formes absorbantes \(#3605'
-        $command | Should -Match '#3605'
+        $skill | Should -Match 'ni kill ni retry'
+        $skill | Should -Match 'rapport \*\*1 ligne\*\*'
+        $command | Should -Match 'skills[\\/]executor[\\/]SKILL\.md'
     }
 
     It 'Get-BlockageSignature returns null for non-stale forms' {

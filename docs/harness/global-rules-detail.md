@@ -123,6 +123,13 @@ explicitement à un destinataire. Une candidate bloquée sort temporairement de 
 permet seulement de réexaminer la candidate : il ne vaut ni autorisation humaine ni preuve que la
 condition est satisfaite.
 
+**Scans de dette obligatoires** (catalogue I1-I8, patrouilles planifiées) : ils restent dus et ne sont
+pas gâtés par la valeur marginale. **Exploration spéculative** : gâtée — une recherche large dont la
+réponse ne changerait aucune décision ne s'ouvre pas. Le discriminant est l'**objet** (une dette
+nommée et due vs une réponse sans effet sur une décision), jamais l'ampleur.
+*(AC6 de #3647 ; cette phrase vivait dans `.claude/commands/executor.md`, déplacée ici le 31/12/2026
+par #5627 — le skill `executor` reste le seul porteur du contrat.)*
+
 ### Lectures de sécurité (jamais retirées)
 
 Le ledger autorise à solder une obligation, jamais à sauter une vérification. C'est cette liste —

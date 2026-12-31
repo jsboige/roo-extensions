@@ -24,18 +24,24 @@ recette de re-vérification.
 | `/executor` | `executor` | Session d'exécution autonome (deux passes par jour, heure par poste) |
 | `/debrief` | `debrief` | Bilan de session |
 
-**Cas particulier — `/executor` : double porteur (mesuré 16/10).** Les deux fichiers de cette
-paire sont des documents substantiels — contrairement à `/debrief`, dont la copie command est un
-simple pointeur (« Utilise le skill »). `.claude/commands/executor.md` (né 2026-01-16,
-`bd0187c59`, pré-skills : format « Agent Exécutant », phases 1.5/1.6 absentes du skill) reste
-**maintenu**, pas un vestige : section picker dans les deux (ADR 016), contrat #3647 épinglé dans
-les deux par `scripts/testing/unit/harness-amplification-control.Tests.ps1` (carriers l.9-14), et
-des items vivent dans le command seul (ex. AC6 « Scans de dette », `4b1fe93c`). Le SKILL (né
-2026-03-28) est le chemin vivant au tir cron (le corps reçu porte
-`Base directory: .claude/skills/executor`). Conséquence : une évolution du contrat partagé
-(picker, ledger #3647) se pose dans **les deux** fichiers ; le garde Pester exige ses phrases dans
-chaque carrier mais ne détecte pas une divergence de contenu, et la recette ci-dessous ne voit que
-la présence des deux noms.
+**Cas particulier — `/executor` : simple pointeur depuis #5627 (31/12/2026).** La paire est dans le
+même cas que `/debrief` : `.claude/commands/executor.md` n'est plus une seconde copie du contrat,
+mais un pointeur vers le skill. Le **skill** `executor` (`.claude/skills/executor/SKILL.md`, né
+2026-03-28) est le **seul porteur** : c'est le chemin vivant au tir cron (le corps reçu porte
+`Base directory: .claude/skills/executor`). L'ancien texte de la commande (né 2026-01-16,
+`bd0187c59`, 42 678 octets, pré-skills : format « Agent Exécutant », phases 1.5/1.6 absentes du
+skill) est conservé **mot pour mot** dans
+[`executor-command-legacy.md`](executor-command-legacy.md) — pour mémoire, pas un second porteur.
+Les suites Pester qui lisaient la commande (`executor-preflight-*.Tests.ps1`,
+`harness-amplification-control.Tests.ps1`, `lane-antitarissement.Tests.ps1`) pointent désormais sur
+le skill et gardent leurs assertions de contrat sur lui, plus une assertion de pointer.
+
+*Avant #5627, la paire était un **double porteur** (mesuré 16/10) : les deux fichiers étaient
+substantiels, le contrat #3647 était épinglé dans les deux par
+`harness-amplification-control.Tests.ps1`, et des items vivaient dans la commande seule (ex. AC6
+« Scans de dette », `4b1fe93c`) — donc toute évolution du contrat partagé devait se poser dans les
+deux, sans garde contre la divergence. La consolidation #5627 a supprimé cette derive : une seule
+copie, un seul endroit à écrire.*
 
 ### Commands sans skill (3) — INTENTIONNEL
 

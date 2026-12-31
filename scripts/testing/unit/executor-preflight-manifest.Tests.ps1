@@ -9,7 +9,8 @@
       invoked with the workspace flag, a finding (exit 2) and an instrument
       error are branched separately, and the block never changes the
       pre-flight's own exit (WARN-never-block, same posture as #3169/#4340).
-      Both executor entry points (skill + command) must instruct the cycle to
+      The executor entry point (the skill; the command points at it since
+      #5627) must instruct the cycle to
       relay the WARN — local pre-flight output dies with the log.
 
     - BEHAVIOUR: the verifier is actually EXECUTED against fixtures. #4365
@@ -100,11 +101,13 @@ Describe 'Executor pre-flight fleet-manifest check (#4336)' {
             $block.Value | Should -Not -Match 'exit [1-9]'
         }
 
-        It 'routes the MANIFEST-DRIFT warning to a dashboard relay in both executor entry points' {
+        It 'routes the MANIFEST-DRIFT warning to a dashboard relay in the executor entry point, and the command hands over to it' {
+            # #5627 : one carrier. [MANIFEST-DRIFT] was demanded of both files;
+            # the WARN was demanded under two spellings, both kept on the skill.
             $skill | Should -Match '\[MANIFEST-DRIFT\]'
-            $command | Should -Match '\[MANIFEST-DRIFT\]'
             $skill | Should -Match 'tag `WARN`'
-            $command | Should -Match '\[WARN\]'
+            $skill | Should -Match '\[WARN\]'
+            $command | Should -Match 'skills[\\/]executor[\\/]SKILL\.md'
         }
     }
 

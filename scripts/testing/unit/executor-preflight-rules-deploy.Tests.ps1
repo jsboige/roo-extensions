@@ -83,16 +83,17 @@ Describe 'Executor pre-flight global-rules check (#2368 volet 2)' {
             $block.Value | Should -Not -Match 'exit [1-9]'
         }
 
-        It 'routes the RULES-DEPLOY warning to a dashboard relay in both executor entry points' {
+        It 'routes the RULES-DEPLOY warning to a dashboard relay in the executor entry point, and the command hands over to it' {
+            # #5627 : one carrier. [RULES-DEPLOY] was demanded of both files;
+            # the WARN was demanded under two spellings, both kept on the skill.
             $skill | Should -Match '\[RULES-DEPLOY\]'
-            $command | Should -Match '\[RULES-DEPLOY\]'
             $skill | Should -Match 'tag `WARN`'
-            $command | Should -Match '\[WARN\]'
+            $skill | Should -Match '\[WARN\]'
+            $command | Should -Match 'skills[\\/]executor[\\/]SKILL\.md'
         }
 
         It 'names the deploy command the relay must run' {
             $skill | Should -Match 'Deploy-GlobalConfig\.ps1 -Target rules'
-            $command | Should -Match 'Deploy-GlobalConfig\.ps1 -Target rules'
         }
     }
 
