@@ -106,6 +106,12 @@
 # This file is pure ASCII on purpose (Windows PowerShell 5.1 reads a
 # BOM-less script as ANSI): accented letters are matched with `.`.
 #
+#  15. One exception to section 0 (user words of 2026-12-30, relayed by
+#      po-2025:claudish, read in the store): the session that claudish
+#      scripts/lane-relaunch.py opens after the [HANDOVER] of the lane is
+#      the seat -- on myia-po-2025 only. Dropping the script, the
+#      [HANDOVER] or the machine widens the exception: each is a finding.
+#
 # Run:  powershell -File scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/reprise-command-contract.Tests.ps1
 
 Describe 'reprise command - the re-arm is executed, from the holder session only' {
@@ -204,6 +210,10 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
                 }
                 if ($s0n -notmatch 'venu d.un pair, d.un WAKE ou d.un dispatch . celui-l. n.arme pas et ne poste pas `\[REPRISE\]`') {
                     $findings += 'seat: a /reprise from a peer, a WAKE or a dispatch neither arms nor posts [REPRISE]'
+                }
+                # Point 15: the one exception, with its three limits.
+                if ($s0n -notmatch 'Exception \(user, 30/12\), `myia-po-2025` seulement : ouverte par `lane-relaunch\.py` \(claudish\) apr.s le `\[HANDOVER\]` de la lane, la session est le si.ge') {
+                    $findings += 'seat: the relaunch exception must name the script, the [HANDOVER] of the lane and the one machine the user agreed for'
                 }
             }
             if ($Text -match 'titulaire incertain') {
@@ -575,6 +585,15 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
     It 'MUTANT S9: a /reprise from a WAKE or a dispatch may arm again' {
         $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'celui-l. n.arme pas et ne poste pas\s+`\[REPRISE\]`' -Put 'celui-la arme aussi'
         ((Get-RepriseContractFindings -Text $mutant) -join "`n") | Should -Match 'neither arms nor posts \[REPRISE\]'
+    }
+
+    It 'MUTANT S10: the relaunch exception loses <what>' -ForEach @(
+        @{ what = 'its machine'; find = '`myia-po-2025` seulement'; put = 'toute machine' }
+        @{ what = 'the [HANDOVER]'; find = 'apr.s\s+le `\[HANDOVER\]` de la lane, la session'; put = 'la session' }
+        @{ what = 'the script'; find = 'ouverte par `lane-relaunch\.py` \(claudish\)'; put = 'ouverte par un pair' }
+    ) {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find $find -Put $put
+        ((Get-RepriseContractFindings -Text $mutant) -join "`n") | Should -Match 'the relaunch exception must name'
     }
 
     It 'MUTANT 9: the [DONE] gate drops BLOCKED' {
