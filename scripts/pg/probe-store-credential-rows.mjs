@@ -28,15 +28,34 @@
  * `postgres://` rows (hashing the whole prefix would read 0 live rows — TENU —
  * on a spelling difference).
  *
+ * ── Second count (#6021, follow-up of #5195) ──
+ * The shape above answered « 0 live rows » while 16 rows carried the live
+ * value: five of them in `messages.tool_calls`, a column the shape never
+ * reads, and eleven outside any URL form at all. A shape is a lower bound;
+ * the count that matters is the one that looks for the WHOLE password value,
+ * whatever the spelling around it, in the four text columns every seat reads:
+ * `messages.content`, `messages.tool_calls`, `roosync_messages.body`,
+ * `roosync_dashboard_messages.content`. The value travels as a BOUND PARAMETER
+ * (`position($1::text in …)`), never inside the SQL text, and is never
+ * printed, hashed or returned. Before binding it, the probe proves two things:
+ * the server cannot write a bind parameter to its log, and the value does not
+ * cross a network in clear (loopback, or a TLS session). SCRAM never sends the
+ * password; a bound parameter does. A column that cannot be read, or that
+ * times out, is « unmeasured » — never 0.
+ *
  * Usage (from a roo-extensions checkout):
  *   node scripts/pg/probe-store-credential-rows.mjs [--json out.json]
  * RSM_SERVER_DIR overrides the server dir (the .env lives in the main checkout).
  *
- * Exit 0 when the store answered AND the live value could be compared.
- * Exit 2 when the probe cannot measure (no URL, no driver, query refused, or
- * a live URL without readable `user:password@`) — "unmeasured", never
- * "0 rows", never TENU. Importing the module runs nothing: the pure exports
- * are what tests/pg/probe-store-credential-rows.test.mjs pins.
+ * Exit 0 when the store answered, the live value could be compared, AND the
+ * four whole-value counts could be read.
+ * Exit 2 when the probe cannot measure (no URL, no driver, query refused, a
+ * live URL without readable `user:password@`, a value too short to be a
+ * credential, a server that could log the bound parameter, a remote link
+ * without TLS, log settings it cannot read, or any of the four columns
+ * unreadable) — "unmeasured", never "0 rows", never TENU. Importing the module
+ * runs nothing: the pure exports are what
+ * tests/pg/probe-store-credential-rows.test.mjs pins.
  */
 import { readFile } from 'node:fs/promises';
 import { realpathSync, writeFileSync } from 'node:fs';
@@ -137,6 +156,213 @@ export function boxVerdict(comparable, liveRows) {
 export const OUT_OF_SCOPE_NOTE =
   'Hors de portée de cette sonde : postgresql://…, valeur JSON ("UNIFIED_STORE_PG_URL": "…"), URL sans nom de variable — la ligne ci-dessus ne dit rien de ces formes.';
 
+// ── the whole live value, in the four text columns (#6021) ──
+// A shape is a lower bound: the 07/12 shape read 0 live rows on 30/12 while 16
+// rows carried the value, five of them in tool_calls alone. These are the four
+// text columns every seat reads; `column` is the SQL expression searched, `ts`
+// the date column of its table.
+export const VALUE_COLUMNS = Object.freeze([
+  Object.freeze({ key: 'messages.content', table: 'messages', column: 'content', ts: 'ts' }),
+  Object.freeze({ key: 'messages.tool_calls', table: 'messages', column: 'tool_calls::text', ts: 'ts' }),
+  Object.freeze({ key: 'roosync_messages.body', table: 'roosync_messages', column: 'body', ts: 'created_at' }),
+  Object.freeze({ key: 'roosync_dashboard_messages.content', table: 'roosync_dashboard_messages', column: 'content', ts: 'created_at' }),
+]);
+
+// Under this length the value would match ordinary text and the count would
+// mean nothing: unmeasured, not a number.
+export const MIN_VALUE_LENGTH = 12;
+
+// `encodeURIComponent` leaves !'()* alone; a URL may encode them. This is the
+// strict RFC 3986 spelling of the same value.
+const encodeStrictly = (s) => encodeURIComponent(s).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+
+/**
+ * The whole password value of the live URL, in every spelling a row may carry
+ * it: decoded first, then the spelling written in the URL, the strict
+ * URL-encoded form and the JSON-escaped form when they differ. null when there is no readable password,
+ * or when it is too short to be a credential — unmeasured, not 0.
+ */
+export function liveValueSpellings(url) {
+  const m = typeof url === 'string' ? url.match(LIVE_PREFIX) : null;
+  if (!m) return null;
+  const userinfo = m[0].replace(SCHEME, '').replace(/@$/, '');
+  const sep = userinfo.indexOf(':');
+  if (sep < 0) return null;
+  const written = userinfo.slice(sep + 1);
+  if (!written) return null;
+  let decoded = written;
+  try { decoded = decodeURIComponent(written); } catch { decoded = written; }
+  if (decoded.length < MIN_VALUE_LENGTH) return null;
+  const spellings = [decoded];
+  for (const s of [written, encodeStrictly(decoded), JSON.stringify(decoded).slice(1, -1)]) if (!spellings.includes(s)) spellings.push(s);
+  return spellings;
+}
+
+const LOG_SETTINGS = [
+  'log_statement', 'log_min_duration_statement', 'log_min_error_statement', 'log_parameter_max_length', 'log_parameter_max_length_on_error',
+  'log_min_duration_sample', 'log_transaction_sample_rate', 'auto_explain.log_min_duration', 'auto_explain.log_parameter_max_length',
+];
+const LOG_SETTINGS_SQL = `SELECT name, setting FROM pg_settings WHERE name IN (${LOG_SETTINGS.map((n) => `'${n}'`).join(', ')})`;
+
+/** Read the server's logging GUCs; null for the ones the server does not have. */
+export async function readLogSettings(pool) {
+  const res = await pool.query(LOG_SETTINGS_SQL);
+  return Object.fromEntries(res.rows.map((r) => [r.name, r.setting]));
+}
+
+const SEVERITIES = ['debug5', 'debug4', 'debug3', 'debug2', 'debug1', 'info', 'notice', 'warning', 'error', 'log', 'fatal', 'panic'];
+const numberOf = (v) => {
+  if (v === undefined || v === null || String(v).trim() === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+};
+
+/**
+ * Can the server write a BIND PARAMETER to its log? Three doors: the normal
+ * statement logs (`log_statement`, `log_min_duration_statement` and the two
+ * sampled forms, trimmed by `log_parameter_max_length`), the error logs
+ * (`log_min_error_statement`, trimmed by `log_parameter_max_length_on_error`,
+ * both parameter settings since PG 13) and `auto_explain` when it is loaded.
+ * The probe refuses to bind the value unless ALL are closed. A base setting it
+ * cannot read is unknown, and unknown is not safe; a sampling or `auto_explain`
+ * setting the server does not list does not exist on it.
+ */
+export function logSafety(settings) {
+  const reasons = [];
+  const statement = String(settings?.log_statement ?? '').trim().toLowerCase();
+  const duration = numberOf(settings?.log_min_duration_statement);
+  const maxLen = numberOf(settings?.log_parameter_max_length);
+  const errorSeverity = String(settings?.log_min_error_statement ?? '').trim().toLowerCase();
+  if (!['none', 'ddl', 'mod', 'all'].includes(statement)) reasons.push('log_statement illisible sur ce serveur');
+  if (duration === null) reasons.push('log_min_duration_statement illisible sur ce serveur');
+  if (maxLen === null) reasons.push('log_parameter_max_length illisible sur ce serveur');
+  // `ddl` and `mod` do not log a SELECT: only `all` does, and so does any duration floor.
+  if ((statement === 'all' || (duration !== null && duration >= 0)) && maxLen !== 0) {
+    reasons.push('log_statement / log_min_duration_statement peut journaliser une instruction et log_parameter_max_length ≠ 0');
+  }
+  const sample = numberOf(settings?.log_min_duration_sample);
+  const txRate = numberOf(settings?.log_transaction_sample_rate);
+  if (((sample !== null && sample >= 0) || (txRate !== null && txRate > 0)) && maxLen !== 0) {
+    reasons.push('log_min_duration_sample / log_transaction_sample_rate peut journaliser une instruction et log_parameter_max_length ≠ 0');
+  }
+  const explain = numberOf(settings?.['auto_explain.log_min_duration']);
+  if (explain !== null && explain >= 0 && numberOf(settings?.['auto_explain.log_parameter_max_length']) !== 0) {
+    reasons.push('auto_explain peut journaliser une instruction avec ses paramètres');
+  }
+  if (!SEVERITIES.includes(errorSeverity)) reasons.push('log_min_error_statement illisible sur ce serveur');
+  const errorsLogged = SEVERITIES.indexOf(errorSeverity) <= SEVERITIES.indexOf('error');
+  if (errorsLogged) {
+    const onErrorRaw = settings?.log_parameter_max_length_on_error;
+    const onError = onErrorRaw === undefined ? maxLen : numberOf(onErrorRaw);
+    if (onError !== 0) {
+      reasons.push(onErrorRaw === undefined
+        ? 'log_min_error_statement journalise les instructions en erreur et ce serveur n’a pas log_parameter_max_length_on_error'
+        : 'log_min_error_statement journalise les instructions en erreur et log_parameter_max_length_on_error ≠ 0');
+    }
+  }
+  return { safe: reasons.length === 0, reasons };
+}
+
+/** Loopback host in the URL: the value never leaves the machine. */
+export function isLoopbackUrl(url) {
+  try {
+    const u = new URL(url);
+    // pg honours `?host=` over the authority: such a URL is not judged local.
+    return !u.searchParams.has('host') && ['localhost', '127.0.0.1', '[::1]', '::1'].includes(u.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Does the bound value stay off a clear network link? True on loopback, else
+ * only when the SERVER says this very session is TLS. Anything else — a
+ * refusal, an empty answer — is unknown, and unknown is not safe.
+ */
+export async function linkIsPrivate(pool, url) {
+  if (isLoopbackUrl(url)) return true;
+  try {
+    const res = await pool.query('SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()');
+    return res.rows[0]?.ssl === true;
+  } catch {
+    return false;
+  }
+}
+
+/** The count of one column: rows carrying the value, first and last date. */
+export function valueCountSql(col, spellings) {
+  const where = spellings.map((_, i) => `position($${i + 1}::text in coalesce(${col.column}, '')) > 0`).join('\n       OR ');
+  return `SELECT count(*)::int AS n,
+       to_char(min(${col.ts}) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS first_ts,
+       to_char(max(${col.ts}) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS last_ts
+  FROM ${col.table}
+ WHERE ${where}`;
+}
+
+/**
+ * Readability of one column, WITHOUT the value: the errors a column can raise
+ * (table absent, column absent, SELECT refused) are met here, where no
+ * parameter is bound. The value is only bound to a statement that just ran.
+ */
+export function readabilitySql(col) {
+  return `SELECT length(coalesce(${col.column}, '')) AS n FROM ${col.table} LIMIT 1`;
+}
+
+const reasonOf = (err) => {
+  const code = err?.code ?? 'erreur';
+  return code === '57014' ? 'délai dépassé (statement_timeout)' : code === '42P01' ? 'table absente' : code === '42703' ? 'colonne absente' : code === '42501' ? 'droit de lecture refusé' : `code ${code}`;
+};
+
+/**
+ * The four counts. A column that cannot be read, or that times out, is
+ * unmeasured — never 0 — and the phase is unmeasured as a whole when the
+ * value is missing, too short, could be logged by the server, or would cross a
+ * network in clear.
+ */
+export async function measureWholeValue(pool, url) {
+  const out = { spellings: 0, settings: null, safe: false, reasons: [], columns: [], measured: false };
+  try {
+    out.settings = await readLogSettings(pool);
+  } catch (err) {
+    out.reasons = [`journal serveur illisible (${reasonOf(err)})`];
+    return out;
+  }
+  const spellings = liveValueSpellings(url);
+  if (!spellings) {
+    out.reasons = ['valeur vivante absente ou trop courte (moins de 12 caractères)'];
+    return out;
+  }
+  const safety = logSafety(out.settings);
+  out.safe = safety.safe;
+  out.reasons = safety.reasons;
+  if (!safety.safe) return out;
+  if (!(await linkIsPrivate(pool, url))) {
+    out.safe = false;
+    out.reasons = ['liaison distante sans TLS : la valeur liée passerait en clair sur le réseau'];
+    return out;
+  }
+  out.spellings = spellings.length;
+  for (const col of VALUE_COLUMNS) {
+    try {
+      await pool.query(readabilitySql(col));
+    } catch (err) {
+      out.columns.push({ column: col.key, measured: false, reason: `colonne illisible : ${reasonOf(err)}` });
+      continue;
+    }
+    try {
+      const row = (await pool.query(valueCountSql(col, spellings), spellings)).rows[0];
+      const rows = Number(row?.n ?? NaN);
+      if (!Number.isInteger(rows)) throw new Error('no count in the answer');
+      out.columns.push({ column: col.key, measured: true, rows, first_ts: row.first_ts ?? null, last_ts: row.last_ts ?? null });
+    } catch (err) {
+      out.columns.push({ column: col.key, measured: false, reason: `lecture impossible : ${reasonOf(err)}` });
+    }
+  }
+  out.measured = out.columns.every((c) => c.measured);
+  if (!out.measured) out.reasons = out.columns.filter((c) => !c.measured).map((c) => `${c.column} — ${c.reason}`);
+  return out;
+}
+
 // pg reads `connectionTimeoutMillis` (camelCase): `connection_timeout_millis`
 // passes silently and the connect wait stays unbounded (#5266 probe note).
 const CONNECT_TIMEOUT_MS = 10_000;
@@ -167,8 +393,10 @@ const USAGE = `Usage: node scripts/pg/probe-store-credential-rows.mjs [--json ou
 
   Read-only recall probe of #5195: rows of public.messages carrying
   UNIFIED_STORE_PG_URL=postgres://user:password@… and how many of them carry
-  the store's LIVE credential value. Counts only — never values, hashes or
-  message content. Exit 0 measured, exit 2 unmeasured.`;
+  the store's LIVE credential value. Second count (#6021): rows carrying the
+  WHOLE live value, in messages.content, messages.tool_calls,
+  roosync_messages.body and roosync_dashboard_messages.content. Counts only —
+  never values, hashes or message content. Exit 0 measured, exit 2 unmeasured.`;
 
 async function main(argv) {
   const opt = (flag) => {
@@ -218,6 +446,8 @@ async function main(argv) {
     await pool.end().catch(() => {});
     return 2;
   }
+  // Phase 2 runs on the same connection: one session, one log configuration.
+  const wholeValue = await measureWholeValue(pool, url);
   await pool.end().catch(() => {});
 
   const c = classifyRows(rows, liveHash);
@@ -246,6 +476,13 @@ async function main(argv) {
     other_conversations: c.comparable ? new Set(c.other.map((r) => r.task_id)).size : null,
     other_distinct_values: c.comparable ? c.otherDistinctValues : null,
     verdict: { text: verdict.text, exit_code: verdict.exitCode },
+    whole_value: {
+      measured: wholeValue.measured,
+      spellings: wholeValue.spellings,
+      reasons: wholeValue.reasons,
+      columns: wholeValue.columns,
+      log_settings: wholeValue.settings,
+    },
   };
   if (jsonOut) writeFileSync(jsonOut, JSON.stringify(result, null, 2));
 
@@ -271,7 +508,22 @@ async function main(argv) {
   console.log('');
   console.log(OUT_OF_SCOPE_NOTE);
   console.log(verdict.text);
-  return verdict.exitCode;
+
+  // ── phase 2: the whole value, four columns (#6021) ──
+  console.log('');
+  console.log('# Comptage de la valeur ENTIÈRE (#6021) — les quatre colonnes de texte');
+  console.log('  (lecture seule ; la valeur part en paramètre lié, jamais dans le texte SQL ; compteurs, dates et libellés seulement)');
+  const shown = wholeValue.columns.length ? wholeValue.columns : VALUE_COLUMNS.map((col) => ({ column: col.key, measured: false, reason: wholeValue.reasons.join(' ; ') || 'non mesuré' }));
+  for (const col of shown) {
+    console.log(col.measured
+      ? `  ${col.column.padEnd(38)} : ${col.rows} ligne(s)   ${col.first_ts ?? '—'} → ${col.last_ts ?? '—'}`
+      : `  ${col.column.padEnd(38)} : NON mesuré — ${col.reason}`);
+  }
+  const wholeVerdict = wholeValue.measured
+    ? `Critère #6021 : les quatre colonnes ont été lues — ${shown.reduce((s, c) => s + (c.measured ? c.rows : 0), 0)} ligne(s) au total.`
+    : `Critère #6021 : NON mesuré — ${wholeValue.reasons.join(' ; ')} ; exit 2.`;
+  console.log(wholeVerdict);
+  return verdict.exitCode === 2 || !wholeValue.measured ? 2 : 0;
 }
 
 const isEntryPoint = (() => {
