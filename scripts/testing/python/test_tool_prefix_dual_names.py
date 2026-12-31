@@ -26,36 +26,31 @@ unittest style: the static CI job runs ``python3 -m unittest discover -s scripts
 import os
 import re
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
-OLD_PREFIX = "mcp__roo-state-manager__"
+# The prefix table and the grant-list parsers are shared with the seat checker of #5914
+# (scripts/diagnostic/check-seat-prefix-switch.py): one table, read by both.
+DIAGNOSTIC = (REPO_ROOT / "scripts" / "diagnostic").resolve()
+if str(DIAGNOSTIC) not in sys.path:
+    sys.path.insert(0, str(DIAGNOSTIC))
+
+import rsm_prefixes as rp  # noqa: E402
+
+OLD_PREFIX = rp.OLD_PREFIX
 
 # Copy of the submodule registry (servers/roo-state-manager/src/tools/registry.ts,
 # VIBESYNC_TOOLS / CONVERSATION_TOOLS, #5327). The drift test below fails when the two differ.
-NEW_PREFIXES = {
-    "mcp__vibesync__": frozenset((
-        "roosync_dashboard", "roosync_messages", "roosync_config", "roosync_compare_config",
-        "roosync_baseline", "roosync_inventory", "roosync_mcp_management",
-        "roosync_harmonization", "roosync_claudish_cascade", "claudish_traffic",
-    )),
-    "mcp__vibe-conversations__": frozenset((
-        "conversation_browser", "codebase_search", "roosync_search", "roosync_indexing",
-        "export_data", "roosync_storage_management", "roosync_diagnose", "read_vscode_logs",
-    )),
-}
-SERVER_PREFIX = {
-    "roo-state-manager": OLD_PREFIX,
-    "vibesync": "mcp__vibesync__",
-    "vibe-conversations": "mcp__vibe-conversations__",
-}
-KNOWN_TOOLS = frozenset().union(*NEW_PREFIXES.values())
-NEW_PREFIX_OF = {tool: prefix for prefix, tools in NEW_PREFIXES.items() for tool in tools}
+NEW_PREFIXES = rp.NEW_PREFIXES
+SERVER_PREFIX = rp.SERVER_PREFIX
+KNOWN_TOOLS = rp.KNOWN_TOOLS
+NEW_PREFIX_OF = rp.NEW_PREFIX_OF
 
-_NAME_RE = re.compile(r"mcp__(?P<server>roo-state-manager|vibesync|vibe-conversations)__(?P<tool>[A-Za-z0-9_]+)")
-_WILDCARD_RE = re.compile(r"mcp__(?P<server>roo-state-manager|vibesync|vibe-conversations)__\*")
+_NAME_RE = rp.NAME_RE
+_WILDCARD_RE = rp.WILDCARD_RE
 
 # Files where the old name is a dated record, not a consumer: rewriting them would falsify
 # the record. An exemption must still be needed (test_every_exemption_is_still_needed).
@@ -187,6 +182,20 @@ class RepositoryTest(unittest.TestCase):
             self.assertIsNotNone(text, "exempt file absent: %s" % relpath)
             self.assertTrue(violations(text),
                             "exemption no longer needed, remove it: %s (%s)" % (relpath, reason))
+
+    def test_no_grant_list_names_a_tool_under_the_old_prefix_only(self):
+        # The rule above is about the text of a file: a grant list passes it when the new
+        # name is quoted anywhere in the same file, even in a comment. A grant list grants
+        # what it lists, so each item is checked on its own.
+        breaches = []
+        for relpath, key, items in rp.iter_grant_lists(REPO_ROOT):
+            for tool in rp.uncovered_old_tools(items):
+                breaches.append("%s (%s): %s%s is granted, %s%s is not"
+                                % (relpath, key, OLD_PREFIX, tool, NEW_PREFIX_OF[tool], tool))
+            for prefix, granted, total in rp.wildcard_gaps(items):
+                breaches.append("%s (%s): grants %s* and only %d of the %d tools of %s*"
+                                % (relpath, key, OLD_PREFIX, granted, total, prefix))
+        self.assertEqual(breaches, [], "\n" + "\n".join(breaches) + "\n")
 
 
 REGISTRY = "mcps/internal/servers/roo-state-manager/src/tools/registry.ts"

@@ -1249,6 +1249,14 @@ jobs:
       - name: Checkout mcps/internal submodule only
         run: git submodule update --init --force --depth=1 --recursive mcps/internal
 
+      # #5914: the drift guard of the RooSync tool table reads registry.ts of the
+      # submodule. The python suite runs in a job that does not check the submodule out
+      # (it would cost ~357 MiB), so the guard skipped itself there and the table could
+      # drift from the served catalogue with the pipeline green. This job already has
+      # the submodule: the guard runs here.
+      - name: Run the RooSync tool table drift guard
+        run: python3 -m unittest scripts.testing.python.test_tool_prefix_dual_names.RegistryDriftTest
+
       - name: Install Pester
         shell: pwsh
         run: Install-Module Pester -Force -Scope CurrentUser
