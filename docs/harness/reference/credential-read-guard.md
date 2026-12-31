@@ -72,7 +72,7 @@ ces positions :
 | après un mot-clé de PowerShell | `return`, `throw` |
 | après une affectation | `$x = Get-Content .env`, `$x += Get-Content .env`, `$h['k'] = Get-Content .env`, `$a[0] = Get-Content .env`, `FOO=1 cat .env` |
 | après une enveloppe | `sudo`, `command`, `exec`, `env`, `cmd /c`, `cmd /k`, `cmd /r`, `powershell -Command`, `pwsh -Command`, `powershell -ExecutionPolicy Bypass -Command`, `"C:/Program Files/PowerShell/7/pwsh.exe" -Command`, `pwsh -CommandWithArgs` (ces trois dernières depuis #5483 ; depuis #5486 : les préfixes de `-Command` — `-Co`, `-Com`, `-Comm`… —, un `--%` entre les interrupteurs, `powershell -NoProfile --% -Command`, et depuis sa revue, sous l'outil `PowerShell`, un `--%` entre un interrupteur et sa valeur, `powershell -ExecutionPolicy --% Bypass -Command`, plus un jeton `--…` pris pour valeur, `powershell -ExecutionPolicy --Bypass -Command` ; depuis #5525, l'enveloppe **sans interrupteur terminal** — la commande implicite de l'hôte de 5.1 : `powershell -NoProfile gc .env`, `powershell gc .env`, `powershell -ExecutionPolicy Bypass gc .env`, et sous bash `powershell -NoProfile -ExecutionPolicy --% gc .env`), `xargs`, `timeout`, `nice`, `nohup` |
-| après une enveloppe **avec ses options** (#5331) | `env -u HOME cat .env`, `env -C . cat .env`, `env --unset=X cat .env`, `env -i /bin/cat .env`, `env -- cat .env`, `command -p cat .env`, `command -- cat .env`, `exec -a z cat .env`, `exec -c cat .env`, `nice -n 10 cat .env`, `timeout -k 5 10 cat .env`, `timeout -s KILL 5 cat .env`, `xargs -n 1 cat .env` — une option **qui prend un argument**, `--`, une enveloppe **répétée** (`nice -n 10 nice -n 10 cat .env`) ; l'option est lue avec sa valeur, collée (`-n5`, `--signal=KILL`) ou séparée (`-n 5`) |
+| après une enveloppe **avec ses options** (#5331) | `env -u HOME cat .env`, `env -C . cat .env`, `env --unset=X cat .env`, `env -i /bin/cat .env`, `env -- cat .env`, `command -p cat .env`, `command -- cat .env`, `exec -a z cat .env`, `exec -c cat .env`, `nice -n 10 cat .env`, `timeout -k 5 10 cat .env`, `timeout -s KILL 5 cat .env`, `xargs -n 1 cat .env` — une option **qui prend un argument**, `--`, une enveloppe **répétée** (`nice -n 10 nice -n 10 cat .env`) ; l'option est lue avec sa valeur, collée (`-n5`, `--signal=KILL`) ou séparée (`-n 5`) ; les options courtes groupées (`xargs -rn1`, `xargs -0r`, `env -vu HOME`) et toute option inconnue en `-…` sont sautées |
 | après une enveloppe **par son chemin complet** (#5331) | `/usr/bin/env cat .env`, `/usr/bin/nohup cat .env`, `/usr/bin/timeout 5 cat .env`, `/usr/bin/xargs cat .env`, `C:\Windows\System32\cmd.exe /c type .env`, `cmd /c C:\Windows\System32\cmd.exe /c type .env` |
 | après une enveloppe **qui n'était pas listée** (#5331) | `stdbuf -o0 cat .env`, `stdbuf -oL cat .env`, `coproc cat .env` (le `coproc` de bash lit le fichier dans un tube), `cmd /c start /wait /b cmd /c type .env` (`start` de cmd.exe) |
 | après un préfixe de chemin | `/usr/bin/cat`, `.\cat` |
@@ -1792,12 +1792,15 @@ déploie rien.
     Git Bash sur `myia-web2` ; sur ce siège `env -i FOO=1 cat .env` ne lit rien — sans `PATH`, `cat`
     n'est pas trouvé — et `sudo` est absent). **Depuis #5331**, l'option est lue **avec sa valeur**,
     collée (`-n5`, `--signal=KILL`) ou séparée (`-n 5`), pour `env`, `command`, `exec`, `nice`,
-    `timeout` et `xargs` ; `timeout 5 cat .env` et `timeout --kill-after=1 5 cat .env` étaient déjà
-    refusés. **Résidus mesurés, non corrigés** (le shell lit le fichier, la garde passe) : l'option
-    d'une enveloppe **hors de cette liste** — `sudo -u root cat .env` (`sudo` n'a pas d'option lue),
-    `env -S cat .env` (le `--split-string` de GNU env est lu comme une valeur) ; une option longue
-    de `xargs` à valeur **séparée** (`xargs --max-args 1 cat .env`) ; le `start` de cmd.exe appelé
-    par son chemin (`C:\Windows\System32\start.exe /wait cmd /c type .env`).
+    `timeout`, `xargs` et `stdbuf` ; `timeout 5 cat .env` et `timeout --kill-after=1 5 cat .env`
+    étaient déjà refusés. **Tout mot en `-…` compte comme une option** (revue ai-01 du 31/12) : une
+    liste fermée d'options laissait passer 17 formes que `main` refusait et qui affichent le fichier
+    (`xargs -rn1`, `xargs -0r`, `timeout -v 5`, `nice --`). **Résidus mesurés, non corrigés** (le shell
+    lit le fichier, la garde passe) : l'option d'une enveloppe **hors de cette liste** —
+    `sudo -u root cat .env` (`sudo` n'a pas d'option lue) ; `wsl cat .env` ; une valeur qui est un
+    séparateur (`xargs -d , cat .env`) ; une durée sans chiffre de tête ou hexadécimale
+    (`timeout .5 cat .env`, `timeout 0x5 cat .env`) ; le `start` de cmd.exe appelé par son chemin
+    (`C:\Windows\System32\start.exe /wait cmd /c type .env`).
 
   - **66 formes sont refusées alors que le shell ne lit pas.** 29 existaient déjà sur `main`
     (première passe : le verbe et la cible dans le même segment — `echo 'cat .env'`,
@@ -2086,7 +2089,7 @@ déploie rien.
   n'est pas trouvé ; `cmd //c start /wait cmd /c type .env` : `start` détache la sortie sous Git
   Bash) — un refus en trop, de la classe assumée.
   Ce qui **passe encore et lit** (témoin de vrai shell du 30/12, bash 5.3.15 et PowerShell 5.1 /
-  pwsh 7, sentinelle `SENTINEL5331`) : `env -S cat .env` (le `--split-string` de GNU env), 
+  pwsh 7, sentinelle `SENTINEL5331`) :
   `xargs -a .env echo` (le fichier est la liste d'arguments), `sed -n '1,$p' .env`, `awk '{print}' .env`,
   `grep '' .env`, `cp .env /dev/stdout`, `tr a-z A-Z < .env` et `findstr "^" .env` (sous l'outil
   PowerShell : la sentinelle y est affichée). Restent aussi, sans lecture complète, `grep cat .env`
@@ -3440,6 +3443,30 @@ verdict.
 
 **Suite.** 4 139 assertions, ALL GREEN.
 
+### Le 31/12 : rejeu sur les commandes réelles de la flotte
+
+Les 310 839 commandes Bash et PowerShell de sept jours, lues dans le store, repassées par `main` et
+par cette branche : **deux** changent de verdict, toutes deux de passe à refus.
+
+- `base64 <cible> | base64 -d` **affiche** le fichier : le refus est juste.
+- `diff <(sed 's/=.*//' a/<cible> | sort) <(sed 's/=.*//' b/<cible> | sort)` compare les **noms** de
+  deux fichiers et ne montre aucune valeur : le refus était faux. `sort` prenait pour opérande la
+  substitution écrite **après** la `)` qui le ferme.
+
+**La règle.** Un programme ajouté le 30/12, nourri par un tube et fermé par une `)`, n'a pas pour
+opérandes les `<( … )` qui suivent (`pipeFilterTail`). Restent refusés : `sort <cible>` dans une
+substitution, un opérande de la commande extérieure (`comm <(… | sort) <cible>`), une redirection, et
+tout ce que `main` refusait (`cat <(… | head) <(sed … <cible>)`).
+
+**Reste refusé à tort**, comme `cat <(sed … <cible>)` sur `main` : `sort <(sed 's/=.*//' <cible>)`. La
+forme `sed 's/=.*//' <cible> | sort` passe.
+
+**Tirage** : 20 000 commandes fabriquées avec ces formes. Aucune que `main` refusait ne passe ;
+1 543 refus de la version précédente sont levés, dont 500 exécutés dans Bash :
+99 montrent une valeur, **toutes** par une partie que la règle ne touche pas (`&& sed 1p <cible>`)
+et que `main` laisse passer. **Limite, comme sur `main`** : une substitution qui affiche, écrite après
+une première qui contient un tube, passe — `head <(cat x | tac) <(sed 's/)//' <cible>)`.
+
 ## L'environnement utilisateur (registre) et l'environnement du processus (#5912)
 
 Mesure du 28/12 (issue #5912) : les huit formes de l'issue passaient — `Get-ItemProperty
@@ -3554,7 +3581,117 @@ l'antislash avant `reg.exe` (qui reçoit `HKCUEnvironment` et échoue). La forme
   seuls » y est refusée), par un test collant (`y`) pour `.PSObject…Name` et pour l'affectation
   `$env:X =`, et par le calcul unique de `envRegistryReachable`. Après correctif : 601 ms, 387 ms,
   427 ms — verdicts inchangés (0), 101/101 et différentiel 192 formes à 0.
+- **Après la revue (31/12)** : les 13 fichiers de formes canoniques (1 043 formes) rendent le même
+  verdict avant et après la fusion de `main` ; `rx5912-extended` toujours 101/101 ; les formes de
+  suivi sont figées (57 formes bash de variable, 53 de vidage) à 0 écart.
+- **Coût de la relecture d'interpréteur** : la relecture qui matérialise la valeur ne porte plus
+  que sur la commande qui contient l'usage (elle relisait le texte entier à chaque usage : 29,5 s
+  sur 8 000 lignes, 1,22 s après ; verdicts inchangés).
+- **Fusion de `main` (`f0704dc1`)** : les conflits ne portent que sur les grammaires d'options
+  d'enveloppe (#5989, relu par ai-01) et sur la doc — la version de `main` est gardée pour les
+  options ; le suivi de valeur de #5912 est conservé tel quel.
 
 
+
+### La doctrine : « lire n'est pas afficher » (revue ai-01 du 31/12, rx#6013)
+
+Les cinq points de la revue, et la forme qu'ils prennent :
+
+1. **Le corps d'un here-document n'est pas du shell** quand le lecteur n'est pas un shell
+   (`python -`, `node -`, `git commit -F -`, un fichier écrit par `cat > f`). Le corps est alors
+   **masqué** avant la lecture (`maskNonShellHeredocs`) : les expansions (`$NOM`, `${NOM}`) restent
+   lisibles quand le délimiteur n'est pas cité, le reste du corps est neutralisé. Un corps lu par un
+   shell (`bash <<EOF`, `cat <<EOF | bash`) reste scanné comme du shell.
+2. **Une ligne continuation est UNE commande** : `env VAR=1 \` suivi d'une fin de ligne est recollé
+   avant la lecture (`joinContinuations`).
+3. **Une projection qui ne garde que les noms passe** : `env | grep X | cut -d= -f1`,
+   `env | sed 's/=.*//'`, `env | grep -c X`, `env | grep -o '^X_'`, `env | awk '{print $1}'`. Une
+   valeur, elle, est refusée (`env | grep X`, `env | cut -c1-40`, `printenv | grep -o '^TOKEN=.*'`).
+4. **Lire n'est pas afficher** : une condition (`if (-not $env:GH_TOKEN)`), un cast
+   (`[bool]$env:X_KEY`), une affectation (`$x = $env:X_KEY`), un en-tête HTTP
+   (`curl -H "Authorization: Bearer $env:X_KEY"`) et une table de hachage passent ; seule une valeur
+   **affichée** est refusée (expression seule, argument d'un puits d'affichage, tête de pipeline,
+   substitution de chaîne, format).
+5. **Les formes de noms, et de valeur nommée sans secret, passent** :
+   `(Get-ChildItem Env:).Name`, `| Select-Object -ExpandProperty Name`,
+   `[Environment]::GetEnvironmentVariables('User').Keys`, `(Get-Item HKCU:\Environment).Property`,
+   `.GetValueKind('Path')`, `.GetValue('Path')`.
+
+### Le suivi d'une valeur dans une variable
+
+Une valeur lue par un nom peut être rangée dans une variable puis affichée plus loin. La garde suit
+la valeur du point où elle est lue jusqu'au point où elle sort.
+
+**Bash** (`bashStoredSweep`). Une source est une lecture nommée (`printenv GH_TOKEN`) ou un vidage
+(`env`). Elle est transportée par une affectation (`K=…`), une affectation `+=`, une copie
+(`H="$K"`), une substitution imbriquée (`H=$(echo "$K")`) ; elle **sort** quand elle atteint un puits
+d'affichage (`echo`, `printf`, `cat`, `tee`) ou une commande qui l'affiche. Elle **ne sort pas**
+quand elle part vers un autre programme (`curl -H`, `gh api -H`, `docker login -p`) : c'est une
+lecture, pas un affichage.
+
+Ce qui ne transporte pas la valeur : `${#K}` (longueur), `${K:+x}` (présence), une affectation qui la
+remplace (`K=other`), un `unset K`, un usage antérieur à la source, un corps cité en guillemets
+simples lu par un programme qui n'est pas un shell.
+
+Une valeur rangée dans un heredoc est jugée par le **lecteur** du corps : `cat <<EOF … $K … EOF`
+l'affiche, `curl -K - <<EOF … EOF` la lit.
+
+**PowerShell** (`psTaintedDisplay`). Une source est `$env:NOM`, `Get-Content Env:NOM`,
+`[Environment]::GetEnvironmentVariable('NOM')`, `(Get-Item <clé>).GetValue('NOM')`. Elle est
+transportée par une affectation (`$k = $env:GH_TOKEN`) ; une réaffectation propre au niveau d'une
+instruction la dérobe. Un emploi est un affichage s'il est dans un puits d'affichage, en tête de
+pipeline, dans un format ou une substitution de chaîne ; un test (`-eq`, `-match`, `-contains`), un
+cast, une longueur (`.Length`), une méthode de comparaison (`.Contains`, `.Equals`, `.StartsWith`)
+ou un argument d'un autre programme ne le sont pas.
+
+`$Matches` est suivi aussi : un `-match` dépose la valeur dans `$Matches`, elle y est donc
+affichée si `$Matches` est affichée.
+
+### Les limites déclarées du suivi de valeur
+
+**Refus en trop, assumés** (le shell n'affiche pas la valeur, la garde refuse quand même) :
+
+- `printenv X | wc -c`, `echo "$K" | wc -c` : le nombre de caractères de la valeur ;
+- `H=$(echo "$(printenv X)")` : la substitution imbriquée ;
+- `if ! echo "$(printenv X)" | grep -q x` : le test ;
+- `xargs -I{} curl … <<< "$K"` : le here-string ;
+- `K=$(env)` et `K=$(env); echo "$K" > /dev/null` : un vidage rangé, sans affichage —
+  l'environnement complet contient des secrets ;
+- `K=$(env); echo ${#K}` : la longueur d'un vidage ;
+- `echo "$(printenv GH_TOKEN)" | tee /dev/null` : le `tee` ;
+- `${K:0:4}`, `${K#abc}`, `${K^}` : une transformation de la valeur.
+
+**Formes non modulées** :
+
+- `export` comme instruction distincte : une affectation `export K=…` est vue comme une
+  affectation ; un `export` seul n'est pas suivi ;
+- les tableaux (`${A[0]}`), `local`, `readonly`, `declare -x` ;
+- `xargs`, `sudo`, `nice`, `timeout` comme enveloppe qui recoit la valeur : la valeur n'est pas
+  transportée.
+
+**Budgets, tous fail-closed** : 256 usages jugés dans un texte bash, 8 relectures d'interpréteur,
+64 jugements d'affichage PowerShell, 4 096 occurrences de variable, 3 niveaux de relecture de corps
+— au-delà, la garde refuse.
+
+### Le corpus réel, et l'élision du dépôt
+
+Le corpus du #5912 (`.tmp/corpus5912.json`, 17 830 textes distincts, lus dans le store) n'est pas
+fiable tel quel : le store **élide** les commandes longues (il coupe au milieu et supprime les fins
+de ligne). Sur 17 830 textes, **7 622 sont fidèles** et 10 208 sont élidés — un texte élidé n'est
+plus une commande, et la garde le lit autrement (`env --ch…> f` devient « un `env` sans commande »,
+donc un vidage).
+
+Le différentiel se fait donc sur les deux groupes, et les comptes se lisent contre la base
+choisie :
+
+| Base | Textes | Nouveaux refus | Refus levés | Refus |
+|---|---|---|---|---|
+| tête de branche `7077b4df` | 7 622 fidèles | **0** | 50 | 112 → 62 |
+| `main` `f0704dc1` | 7 622 fidèles | 24 | 0 | 38 → 62 |
+| `main` `f0704dc1` | 10 208 élidés | 123 | 0 | 77 → 200 |
+
+Les 24 refus nouveaux sur les textes fidèles viennent tous de la famille `env` (`env-process` 21,
+`env-named` 3) : `main` n'a pas encore la famille, la garde les prend. Les 123 refus des textes
+élidés sont des **artefacts d'élision** : une commande coupée se lit comme un vidage.
 
 **Suite.** 4 243 assertions, ALL GREEN (4 139 avant ce volet, + 104 assertions #5912).

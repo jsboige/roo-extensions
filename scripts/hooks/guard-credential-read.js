@@ -631,67 +631,62 @@ const psImplicitEnvelope = (p, value) => PS_PROGRAM_IMPLICIT + PS_SP_PLUS + psIm
 // Le prefixe de chemin d'une enveloppe est ENV_PATH (plus haut, avec les
 // morceaux de la chaine `cmd`).
 // Un antislash echappe ne vaut pas espace : `FOO=a\ b cat .env` (VERB_ASSIGN).
-// La valeur d'une option : collee (`-n5`, `--signal=KILL`) ou separee par des
-// espacements (`-n 5`).
+// La valeur d'une option SEPAREE de son option (`-n 5`) : un mot.
 const OPT_VALUE = CMD_REST;
-const OPT_GAP = "(?:" + CMD_WS + ")?"; // un espacement entre l'option et sa valeur
-// `env` : `-u`/`-C`/`-a`/`-S` prennent une valeur, `-i`/`-0` n'en prennent
-// pas, `--unset`/`--chdir`/`--split-string`/`--argv0` la prennent collee ou
-// separee, les autres options longues n'en prennent pas. `--` ferme la liste
-// des options.
-const ENV_OPTS =
-  "(?:" +
-  "--(?:unset|chdir|split-string|argv0)=" + OPT_VALUE + CMD_WS +
-  "|--(?:unset|chdir|split-string|argv0)" + CMD_WS + OPT_VALUE + CMD_WS +
-  "|--(?:ignore-environment|null|block-signal|default-signal|ignore-signal" +
-  "|list-signal-handling|debug|help|version)(?![\\w=])" + CMD_WS +
-  "|-[uCSa](?![\\w-])" + OPT_GAP + OPT_VALUE + CMD_WS +
-  "|-[i0](?![\\w-])" + CMD_WS +
-  "|--(?![\\w-])" + CMD_WS +
-  ")*";
+// Les verbes d'affichage. La liste sert deux fois : au verbe lui-meme
+// (VERB_HEAD_BODY) et a la lecture des options `-I`/`-i` et `-E`/`-e`.
+const DISPLAY_NAMES =
+  "cat|type|gc|sls|strings|get-content|select-string|head|tail|less|more|nl" +
+  "|tac|od|xxd|base64|sort|shuf|dd|format-hex|import-csv";
+// Une liste d'options (revue ai-01 du 31/12, rx#5989). `main` sautait TOUT mot
+// en `-…` devant la commande de `xargs`, `timeout`, `nice` et `nohup`. Une
+// liste fermee d'options en laisse passer (`xargs -rn1`, `xargs -0r`,
+// `timeout -v 5`, `nice --` : 17 formes que `main` refusait et qui affichent le
+// fichier). La lecture est donc : tout mot en `-…` est une option ; elle prend
+// AUSSI le mot suivant quand elle attend une valeur (`taking`) :
+//   - un groupe d'options courtes sans valeur (`flags`) fini par une option a
+//     valeur (`valued`) : `-n 5`, `-rn 1`, `-iu HOME`. Une valeur collee
+//     (`-n5`, `-rn1`, `-uHOME`) reste dans le mot ;
+//   - une option longue a valeur (`longValued`), sans `=` ;
+//   - `extra` : les lettres ou la casse decide (voir `xargs`).
+// Une valeur ne commence pas par `-` (`nice -n -5` : deux mots en `-…`).
+// REGLE DE TEMPS : les deux lectures d'un mot s'excluent (la seconde porte la
+// negation de la premiere), un texte n'a donc qu'un decoupage.
+const optionList = (flags, valued, longValued, extra) => {
+  const taking =
+    "(?:-(?:" + (flags ? "[" + flags + "]*" : "") + "[" + valued + "]|-(?:" + longValued + "))" +
+    CMD_WS + "(?!-)" + OPT_VALUE + CMD_WS + (extra ? "|" + extra : "") + ")";
+  return "(?:" + taking + "|(?!" + taking + ")-\\S+" + CMD_WS + "|-" + CMD_WS + ")*";
+};
+// `env` : `-S` n'attend pas de valeur ici, son argument EST la commande
+// (`env -S cat .env` affiche le fichier). `-` seul vaut `-i`.
+const ENV_OPTS = optionList("i0v", "uCa", "unset|chdir|argv0");
 // `command` : `-p` (PATH par defaut) et `--` ; `-v`/`-V` n'en prennent pas
 // (ils affichent le chemin d'un programme, ils ne l'executent pas).
 const COMMAND_OPTS =
   "(?:(?:-[p](?![\\w-])|--(?![\\w-]))" + CMD_WS + ")*";
 // `exec` : `-c` (environnement vide), `-l` (shell de connexion), `-a` (nom du
-// programme, valeur) et `--`.
-const EXEC_OPTS =
-  "(?:-[cl](?![\\w-])" + CMD_WS +
-  "|--(?![\\w-])" + CMD_WS +
-  "|-a" + OPT_GAP + OPT_VALUE + CMD_WS + ")*";
-// `nice` : `-n` (ou `--adjustment=`) prend une valeur.
-const NICE_OPTS =
-  "(?:" +
-  "--adjustment=" + OPT_VALUE + CMD_WS +
-  "|-n" + OPT_GAP + OPT_VALUE + CMD_WS +
-  "|-[0-9]+(?![\\w.])" + CMD_WS +
-  ")*";
-// `timeout` : `-k` (delai) et `-s` (signal) prennent une valeur ; la duree
-// suit les options.
-const TIMEOUT_OPTS =
-  "(?:" +
-  "--(?:kill-after|signal)=" + OPT_VALUE + CMD_WS +
-  "|-[ks]" + OPT_GAP + OPT_VALUE + CMD_WS +
-  "|--(?:preserve-status|foreground|verbose)(?![\\w-])" + CMD_WS +
-  ")*";
-// `xargs` : `-n`, `-P`, `-L`, `-I`, `-s`, `-d`, `-a` et `-E` prennent une
-// valeur ; `-0`, `-r`, `-t`, `-p` et `-o` n'en prennent pas. Les options
-// longues prennent leur valeur collee (`--max-args=1`) : separee, la lecture
-// ne dit pas si le mot suivant est la valeur ou la commande (residu declare).
-const XARGS_OPTS =
-  "(?:" +
-  "--(?:max-args|max-lines|max-procs|max-chars|delimiter|replace|eof-str|arg-file)" +
-  "(?:" + "=" + OPT_VALUE + "|" + CMD_WS + OPT_VALUE + ")" + CMD_WS +
-  "|--[a-z][a-z-]*(?![\\w-])" + CMD_WS +
-  "|-[nPLIsdea]" + OPT_GAP + OPT_VALUE + CMD_WS +
-  "|-[0rtpoe](?![\\w-])" + CMD_WS +
-  ")*";
-// `stdbuf` : le mode est colle (`-o0`, `-oL`).
-const STDBUF_OPTS =
-  "(?:" +
-  "--(?:input|output|error)=" + OPT_VALUE + CMD_WS +
-  "|-[ioe]" + OPT_VALUE + CMD_WS +
-  ")*";
+// programme, valeur). Il n'a pas d'option longue.
+const EXEC_OPTS = optionList("cl", "a", "(?!)");
+const NICE_OPTS = optionList("", "n", "adjustment");
+// `timeout` : la duree suit les options.
+const TIMEOUT_OPTS = optionList("fpv", "ks", "kill-after|signal");
+// `xargs` : la garde lit sans la casse, or `-P`, `-L`, `-I` et `-E` prennent
+// une valeur alors que `-p`, `-l`, `-i` et `-e` n'en prennent pas. C'est la
+// valeur qui tranche : un nombre pour `-P` et `-L` ; pour `-I` et `-E`, un mot
+// qui n'est ni un verbe d'affichage ni une enveloppe (`xargs -i cat .env` lit,
+// `xargs -I X cat .env` aussi).
+const XARGS_OPTS = optionList(
+  "0rtxop",
+  "nsda",
+  "max-args|max-procs|max-chars|delimiter|arg-file|process-slot-var",
+  "-[0rtxop]*[pl]" + CMD_WS + "\\d+" + CMD_WS +
+    "|-[0rtxop]*[ie]" + CMD_WS + "(?!-)(?!" + ENV_PATH + "(?:" + DISPLAY_NAMES +
+    "|env|xargs|timeout|nice|nohup|stdbuf|sudo|command|exec|cmd|powershell|pwsh)(?![\\w-]))" +
+    OPT_VALUE + CMD_WS
+);
+// `stdbuf` : le mode est colle (`-o0`, `-oL`) ou separe (`-o L`).
+const STDBUF_OPTS = optionList("", "ioe", "input|output|error");
 
 // Une enveloppe bash qui prend la commande en dernier argument. La liste est
 // ouverte : une enveloppe non listee est un residu mesure (voir la doc).
@@ -806,7 +801,7 @@ const VERB_ENVELOPE_NO_PS =
 // `<cible>` (cf. `variants`), donc `dd if=<cible>` est lu comme les autres
 // verbes d'affichage.
 const VERB_HEAD_BODY =
-  String.raw`(?:${VERB_KEYWORD}\s+(?:-\S+\s+)*)?(?:[\w.:+~-]*[\\/])*(?:cat|type|gc|sls|strings|get-content|select-string|head|tail|less|more|nl|tac|od|xxd|base64|sort|shuf|dd|format-hex|import-csv)(?:\.exe|\.com)?`;
+  String.raw`(?:${VERB_KEYWORD}\s+(?:-\S+\s+)*)?(?:[\w.:+~-]*[\\/])*(?:${DISPLAY_NAMES})(?:\.exe|\.com)?`;
 const VERB_HEAD = String.raw`${VERB_HEAD_BODY}(?=[\s"'\`(<|)]|\\\s|$)`;
 // #5809 : dans une commande composee, le verbe peut n'avoir aucun operande
 // (`{ cat; } < .env` -- le `;` suit le verbe, la regarde de `VERB_HEAD` ne
@@ -10096,6 +10091,59 @@ function parenOperandLimit(text, mm, from, bound, ctx, otherShell, lastRedirect)
   return bound;
 }
 
+// --- #5331 : le filtre qui finit une substitution de processus ------------------
+//
+// Mesure du 31/12 (310 839 commandes reelles de la flotte sur 7 jours, relues par
+// `main` et par cette branche) : la comparaison des NOMS de deux fichiers,
+// `diff <(sed 's/=.*//' a/.env | sort) <(sed 's/=.*//' b/.env | sort)`, passait
+// sur `main` et etait refusee ici. `sort`, ajoute le 30/12, prenait pour operande
+// la substitution ecrite APRES la `)` qui le ferme -- celle de la commande
+// exterieure. C'est la forme conseillee : elle ne montre aucune valeur.
+//
+// Regle : un des programmes ajoutes le 30/12, nourri par un tube et ferme par une
+// `)`, n'a pas pour operandes les `<( ... )` qui suivent cette `)`. Leur contenu
+// n'est pas perdu : un verbe d'affichage qui s'y trouve est lu pour lui-meme
+// (`diff <(a | sort) <(sort b/.env)` reste refuse). Ce qui n'est pas dans une
+// substitution reste dans le segment (`comm <(a | sort) b/.env` reste refuse).
+//
+// Bornes -- rien de ce que `main` refuse n'est leve :
+//   - les programmes ajoutes seulement : `cat <(a | head) <(sed ... .env)` garde
+//     le verdict de `main` ;
+//   - derriere un TUBE seulement : le segment du verbe precedent s'y arretait deja
+//     sur `main`. Ouvert par la `(` (`cat <(sort a) <(sed ... .env)`), le filtre
+//     coupe le segment de `cat`, que `main` lisait jusqu'au bout : inchange ;
+//   - lexer Bash, hors d'une chaine, sans `<#` ni zone d'un autre lexer.
+// Rend { close, tail } (la `)` qui ferme, le debut du reste du segment), ou null.
+const PIPE_FILTER_RE = /^(?:tac|od|xxd|base64|sort|shuf|dd)$/;
+function pipeFilterTail(text, mm, from, bound) {
+  if (mm[0][0] !== "|" || !PIPE_FILTER_RE.test(matchedVerbName(mm[0]))) return null;
+  let close = from;
+  while (close < bound && text[close] !== ")") {
+    if (!PAREN_REGION_CHAR_RE.test(text[close])) return null;
+    close += 1;
+  }
+  if (close >= bound) return null;
+  let tail = close + 1;
+  for (;;) {
+    let i = tail;
+    while (i < bound && (text[i] === " " || text[i] === "\t")) i += 1;
+    if (i + 1 >= bound || text[i] !== "<" || text[i + 1] !== "(") break;
+    let depth = 1;
+    i += 2;
+    while (i < bound && depth > 0) {
+      const c = text[i];
+      if (c === "\\") { i += 2; continue; }
+      if (c === "'" || c === '"' || c === "`") { i = bashSkipQuoted(text, i); continue; }
+      if (c === "(") depth += 1;
+      else if (c === ")") depth -= 1;
+      i += 1;
+    }
+    tail = Math.min(i, bound); // non fermee avant la borne : le reste est dedans
+    if (depth > 0) break;
+  }
+  return tail > close + 1 ? { close, tail } : null;
+}
+
 // --- #5809 : les redirections d'une commande composee alimentent ses verbes ---
 //
 // Constat (issue #5809, mesure du 26/12 sur ce siege, vrai hook, charge
@@ -10683,6 +10731,8 @@ function scanCommandText(text, tool, depth) {
   // la coupe du segment d'un verbe ouvert par une `(` ne s'y applique pas.
   // La recherche est faite UNE fois par texte (le cout resterait lineaire).
   const otherShell = OTHER_SHELL_RE.test(text);
+  // Un `<#` dans le texte : `segmentEnd` ne ferme pas un segment sur un `|` du bloc.
+  const blockMark = text.indexOf("<#") !== -1;
   // Derniere redirection du texte (-1 : aucune) : la coupe #5331 ne
   // s'applique pas a un verbe place avant elle.
   let lastRedirect = -1;
@@ -10775,9 +10825,24 @@ function scanCommandText(text, tool, depth) {
     // (#5288), le segment est lu ENTIER (fail closed) : la coupe #5331 ne
     // s'y'applique pas.
     const segmentBound = inUnclosed ? bound : Math.min(bound, parenBound);
+    // #5331 : filtre qui finit une substitution de processus (pipeFilterTail).
+    // Ses operandes propres sont lus, puis le reste du segment apres les
+    // `<( ... )` de la commande exterieure.
+    let segmentFrom = from;
+    if (tool === "Bash" && !str && !ctx.noComments && !ctx.psQuotes && !otherShell && !blockMark) {
+      const cut = pipeFilterTail(text, mm, from, segmentBound);
+      if (cut) {
+        const own = scanSegment(
+          text, from, cwdBefore(cds, mm.index), ctx, mm.index, cut.close, false, undefined, undefined, dquoteSpans
+        );
+        if (own.hit) return { hit: own.hit, doubtful: false };
+        if (own.doubtful) doubtful = true;
+        segmentFrom = cut.tail;
+      }
+    }
     const res = scanSegment(
       text,
-      from,
+      segmentFrom,
       cwdBefore(cds, mm.index),
       ctx,
       mm.index,

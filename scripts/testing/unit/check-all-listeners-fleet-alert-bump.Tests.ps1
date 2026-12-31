@@ -14,12 +14,21 @@
         same class as #4124).
       - Append path (fallback): a file seeded SINGULAR is bumped AND normalized
         to "(2 messages)"; the preexisting alert survives.
-      - Cooldown: a recent (<6h) prior alert with an overlapping machine on the
+      - Cooldown: a recent (<24h) prior alert with an overlapping machine on the
         DETECTOR's machine file suppresses the new post (the workspace file is
         no longer scanned — alerts don't land there anymore).
+      - State file of the detector (.fleet-alert-state-<detector>.json): the
+        announcement is remembered there after a successful post (CLI or file);
+        the dashboard file is only the fallback. A CLI post (the file is never
+        written) must still silence the next pass, and a post that FAILED must
+        not be remembered as announced.
       - Primary path: the CLI posts (ok:true) and the PS does NOT hand-write
         the file; the CLI receives --machine <detector> and the [FLEET-ALERT]
         content.
+      - #5995 (text and repetition): the alert gives the hour of the last
+        heartbeat received and names both causes (listener stopped, or Google
+        Drive client no longer uploading) instead of stating the listener is
+        dead; a silent seat is announced once and reminded once per 24 h.
 
     CLI availability is controlled with the fake-RSM-root technique of
     dashboard-listener-pg-path.Tests.ps1: $env:RSM_SERVER_ROOT (first candidate
@@ -54,7 +63,9 @@ Describe 'FLEET-ALERT write path (#4131 G-C étape 3, option a)' {
 
         # Pester v5 : les helpers doivent vivre dans BeforeAll pour être visibles des It.
         # Runs the real script in a subprocess with a controlled env; returns stdout.
-        function Invoke-FleetCheck($tmpShared, $fakeRsmRoot, $machines, $cliLog) {
+        # $pwshCulture : run under pwsh 7 (the engine of the scheduled task) in that
+        # culture, instead of Windows PowerShell 5.1 in the culture of the seat.
+        function Invoke-FleetCheck($tmpShared, $fakeRsmRoot, $machines, $cliLog, $pwshCulture) {
             $prevShared = $env:ROOSYNC_SHARED_PATH
             $prevRsmRoot = $env:RSM_SERVER_ROOT
             $prevMachineId = $env:ROOSYNC_MACHINE_ID
@@ -70,7 +81,12 @@ Describe 'FLEET-ALERT write path (#4131 G-C étape 3, option a)' {
             # (et le verdict dependrait de ce que la flotte publie a l'instant).
             $env:FLEET_SHARED_ROOTS = $tmpShared
             try {
-                $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script:FleetPath -Machines $machines -NoRepair 2>$null
+                if ($pwshCulture) {
+                    $cmd = "[cultureinfo]::CurrentCulture = '$pwshCulture'; & '$($script:FleetPath)' -Machines '$machines' -NoRepair"
+                    $out = & pwsh -NoProfile -ExecutionPolicy Bypass -Command $cmd 2>$null
+                } else {
+                    $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script:FleetPath -Machines $machines -NoRepair 2>$null
+                }
                 return ($out -join "`n")
             } finally {
                 $env:ROOSYNC_SHARED_PATH = $prevShared
@@ -476,6 +492,245 @@ Describe 'FLEET-ALERT write path (#4131 G-C étape 3, option a)' {
             $ids | Should -Contain 'myia-po-2028' -Because 'the manifest seat publishes a heartbeat and was never checked'
             $ids | Should -Contain 'myia-web2' -Because 'the manifest seat publishes a heartbeat and was never checked'
             $ids.Count | Should -Be 9 -Because 'the manifest declares 9 seats'
+        }
+    }
+
+    Context '#5995 - the alert says what was seen, once per state change and once a day' {
+        # Measure of ai-01, 30/12: the alert blamed the listener of po-2024
+        # ("STALE/DEAD wake-listeners"); the listener was alive and writing,
+        # the seat's Google Drive client had stopped uploading. A silent
+        # heartbeat has two causes the reader cannot tell apart: the text
+        # names both and gives the hour of the last heartbeat received.
+        # Repetition (decision 30/12): one message per state change, then
+        # one reminder per 24 h - the former 6h window let a newly silent seat
+        # wait up to 6 h behind an older alert, and repeated a lasting outage
+        # three times a day.
+
+        BeforeAll {
+            # Heartbeat whose CONTENT carries a timestamp <hoursAgo> old. The
+            # pass reads that content (the mtime is only a fallback), so the
+            # seat reads STALE and the alert can name the exact hour.
+            function New-HeartbeatAt($tmpShared, $machine, $hoursAgo) {
+                $hbDir = Join-Path $tmpShared 'listener-heartbeats'
+                New-Item -ItemType Directory -Path $hbDir -Force | Out-Null
+                $when = (Get-Date).ToUniversalTime().AddHours(-$hoursAgo)
+                $stamp = $when.ToString('yyyy-MM-ddTHH:mm:ssZ')
+                [System.IO.File]::WriteAllText((Join-Path $hbDir "$machine.heartbeat"), $stamp, [System.Text.UTF8Encoding]::new($false))
+                return $stamp
+            }
+
+            # Seeds the DETECTOR's machine dashboard with ONE [FLEET-ALERT]
+            # posted <hoursAgo> ago and naming the given machines, in the shape
+            # the script writes since #5995.
+            function New-MachineDashboardWithAlert($tmpShared, $hoursAgo, $machines) {
+                $dashDir = Join-Path $tmpShared 'dashboards'
+                New-Item -ItemType Directory -Path $dashDir -Force | Out-Null
+                $ts = (Get-Date).ToUniversalTime().AddHours(-$hoursAgo).ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+                $list = ($machines -join ', ')
+                $seed = "---`r`ntype: machine`r`nlastModified: '$ts'`r`nlastModifiedBy:`r`n  machineId: machine-det`r`n  workspace: listener`r`ntotalMessages: 1`r`n---`r`n`r`n## Status`r`n`r`n## Intercom (1 messages)`r`n`r`n### [$ts] machine-det|listener`r`n[msg: machine-det:listener:ic-20261230T0000-dddd]`r`n`r`n[FLEET-ALERT] [WARN] Fleet listener check: $($machines.Count) of 2 machines with no heartbeat received for more than 2h. Either the listener of that seat is stopped, OR its Google Drive client no longer uploads its files (from here the two look the same). Machines affected: $list. Last heartbeat received: $list at 2026-12-30T00:40:00Z (content).`r`n"
+                [System.IO.File]::WriteAllText((Join-Path $dashDir 'machine-machine-det.md'), $seed, [System.Text.UTF8Encoding]::new($false))
+            }
+
+            function Get-FleetAlertCount($tmpShared) {
+                $dash = Join-Path $tmpShared 'dashboards/machine-machine-det.md'
+                if (-not (Test-Path $dash)) { return 0 }
+                return ([regex]::Matches([System.IO.File]::ReadAllText($dash), '\[FLEET-ALERT\] \[WARN\]')).Count
+            }
+        }
+
+        It 'gives the hour of the last heartbeat received and both causes; it no longer says the listener is dead' -Skip:($env:OS -ne 'Windows_NT') {
+            $tmpShared = Join-Path $script:Tmp 'text-5995'
+            $at = New-HeartbeatAt $tmpShared 'machine-s1' 3
+            $fake = New-FakeRsmRoot 'rsm-5995-text' 'fail'   # file fallback: the alert is readable on disk
+            $cliLog = Join-Path $script:Tmp 'text-5995-cli.log'
+
+            $null = Invoke-FleetCheck $tmpShared $fake 'machine-s1' $cliLog
+
+            $raw = [System.IO.File]::ReadAllText((Join-Path $tmpShared 'dashboards/machine-machine-det.md'))
+            $raw | Should -Match "Last heartbeat received: machine-s1 at $at \(content\)\." -Because 'the alert must say when the heartbeat of that seat was last received'
+            $raw | Should -Match 'listener of that seat is stopped, OR its Google Drive client no longer uploads its files' -Because 'a silent heartbeat has two causes the reader cannot tell apart'
+            $raw | Should -Not -Match 'STALE/DEAD wake-listeners' -Because 'the alert must not state a cause the pass did not measure (#5995)'
+            $raw | Should -Match 'Machines affected: machine-s1\.' -Because 'the repetition rule reads this list (it stops at the first period)'
+        }
+
+        It 'says "mtime" when the hour comes from the file date, not from the heartbeat content' -Skip:($env:OS -ne 'Windows_NT') {
+            $tmpShared = Join-Path $script:Tmp 'text-5995-mtime'
+            $hbDir = Join-Path $tmpShared 'listener-heartbeats'
+            New-Item -ItemType Directory -Path $hbDir -Force | Out-Null
+            $hbf = Join-Path $hbDir 'machine-s1m.heartbeat'
+            [System.IO.File]::WriteAllText($hbf, '', [System.Text.UTF8Encoding]::new($false))   # empty content: mtime is the fallback
+            $when = (Get-Date).ToUniversalTime().AddHours(-3)
+            $when = $when.AddTicks(-($when.Ticks % [TimeSpan]::TicksPerSecond))
+            (Get-Item $hbf).LastWriteTimeUtc = $when
+            $fake = New-FakeRsmRoot 'rsm-5995-mtime' 'fail'
+            $cliLog = Join-Path $script:Tmp 'text-5995-mtime-cli.log'
+
+            $null = Invoke-FleetCheck $tmpShared $fake 'machine-s1m' $cliLog
+
+            $raw = [System.IO.File]::ReadAllText((Join-Path $tmpShared 'dashboards/machine-machine-det.md'))
+            $raw | Should -Match "Last heartbeat received: machine-s1m at $($when.ToString('yyyy-MM-ddTHH:mm:ssZ')) \(mtime\)\." -Because 'the hour is a file date here, and the alert must say so'
+        }
+
+        It 'does not post twice for the same silent seat inside 24 h' -Skip:($env:OS -ne 'Windows_NT') {
+            $tmpShared = Join-Path $script:Tmp 'repeat-5995'
+            $null = New-HeartbeatAt $tmpShared 'machine-s2' 3
+            $fake = New-FakeRsmRoot 'rsm-5995-repeat' 'fail'
+            $cliLog = Join-Path $script:Tmp 'repeat-5995-cli.log'
+
+            $null = Invoke-FleetCheck $tmpShared $fake 'machine-s2' $cliLog   # pass 1: the seat is announced
+            $out = Invoke-FleetCheck $tmpShared $fake 'machine-s2' $cliLog   # pass 2: nothing changed
+
+            (Get-FleetAlertCount $tmpShared) | Should -Be 1 -Because 'an unchanged situation gets no second message inside 24 h'
+            $out | Should -Match 'Cooldown' -Because 'the pass must say why it stayed silent'
+        }
+
+        It 'announces a seat that falls silent at once, even though another was named one hour ago' -Skip:($env:OS -ne 'Windows_NT') {
+            $tmpShared = Join-Path $script:Tmp 'change-5995'
+            $null = New-HeartbeatAt $tmpShared 'machine-old' 3
+            $null = New-HeartbeatAt $tmpShared 'machine-new' 3
+            New-MachineDashboardWithAlert $tmpShared 1 @('machine-old')
+            $fake = New-FakeRsmRoot 'rsm-5995-change' 'fail'
+            $cliLog = Join-Path $script:Tmp 'change-5995-cli.log'
+
+            $out = Invoke-FleetCheck $tmpShared $fake 'machine-old,machine-new' $cliLog
+
+            (Get-FleetAlertCount $tmpShared) | Should -Be 2 -Because 'a newly silent seat is a state change: one message (the former overlap rule skipped it for 6 h)'
+            $out | Should -Match 'Posting: not named in the last 24h -> \{machine-new\}'
+            [System.IO.File]::ReadAllText((Join-Path $tmpShared 'dashboards/machine-machine-det.md')) | Should -Match 'Machines affected: machine-old, machine-new\.'
+        }
+
+        It 'does not repeat an eight-hour-old alert about the same seat (one reminder per 24 h)' -Skip:($env:OS -ne 'Windows_NT') {
+            $tmpShared = Join-Path $script:Tmp 'eight-5995'
+            $null = New-HeartbeatAt $tmpShared 'machine-s3' 3
+            New-MachineDashboardWithAlert $tmpShared 8 @('machine-s3')
+            $fake = New-FakeRsmRoot 'rsm-5995-eight' 'fail'
+            $cliLog = Join-Path $script:Tmp 'eight-5995-cli.log'
+
+            $out = Invoke-FleetCheck $tmpShared $fake 'machine-s3' $cliLog
+
+            (Get-FleetAlertCount $tmpShared) | Should -Be 1 -Because '8 h after the announcement the seat was named inside 24 h (the former 6h window posted again)'
+            $out | Should -Match 'Cooldown'
+        }
+
+        It 'reminds once a day about a seat that stays silent' -Skip:($env:OS -ne 'Windows_NT') {
+            $tmpShared = Join-Path $script:Tmp 'reminder-5995'
+            $null = New-HeartbeatAt $tmpShared 'machine-s4' 3
+            New-MachineDashboardWithAlert $tmpShared 25 @('machine-s4')
+            $fake = New-FakeRsmRoot 'rsm-5995-reminder' 'fail'
+            $cliLog = Join-Path $script:Tmp 'reminder-5995-cli.log'
+
+            $out = Invoke-FleetCheck $tmpShared $fake 'machine-s4' $cliLog
+
+            (Get-FleetAlertCount $tmpShared) | Should -Be 2 -Because '25 h after the last message the daily reminder is due'
+            $out | Should -Match 'daily reminder'
+        }
+
+        # Measure of ai-01, 30/12 21:16Z: on web1 the file machine-<detector>.md
+        # no longer receives the alerts (last message of 28/12) while the
+        # detector posted 10 times on 30/12. The 24 h rule read THAT file: it
+        # could not know it had already spoken. The memory of the rule is now
+        # the state file of the detector (.fleet-alert-state-<detector>.json),
+        # written after a SUCCESSFUL post (CLI or file); the dashboard file is
+        # the fallback.
+        It 'keeps the announcement in the detector state file when the CLI posts (the dashboard file is never written)' -Skip:($env:OS -ne 'Windows_NT') {
+            $tmpShared = Join-Path $script:Tmp 'cli-state-5995'
+            $null = New-HeartbeatAt $tmpShared 'machine-s5' 3
+            $fake = New-FakeRsmRoot 'rsm-5995-cli-state' 'ok'
+            $cliLog = Join-Path $script:Tmp 'cli-state-5995-cli.log'
+
+            $null = Invoke-FleetCheck $tmpShared $fake 'machine-s5' $cliLog   # pass 1: the seat is announced
+            $out = Invoke-FleetCheck $tmpShared $fake 'machine-s5' $cliLog    # pass 2: nothing changed
+
+            $dash = Join-Path $tmpShared 'dashboards/machine-machine-det.md'
+            $dash | Should -Not -Exist -Because 'the CLI posted: the PS never hand-writes the file'
+            $posts = @()
+            if (Test-Path $cliLog) {
+                $posts = @([System.IO.File]::ReadAllLines($cliLog) | Where-Object { $_ -match 'FLEET-ALERT' })
+            }
+            $posts.Count | Should -Be 1 -Because 'the second pass must not announce the same seat again'
+            $out | Should -Match 'Cooldown' -Because 'the pass must say why it stayed silent'
+            $state = Join-Path $tmpShared 'listener-heartbeats/.fleet-alert-state-machine-det.json'
+            $state | Should -Exist -Because 'the announcement is remembered in the state file of the detector'
+            [System.IO.File]::ReadAllText($state) | Should -Match 'machine-s5'
+        }
+
+        It 'stays silent on the state file alone when the dashboard file no longer carries the alert' -Skip:($env:OS -ne 'Windows_NT') {
+            $tmpShared = Join-Path $script:Tmp 'state-only-5995'
+            $null = New-HeartbeatAt $tmpShared 'machine-s6' 3
+            $fake = New-FakeRsmRoot 'rsm-5995-state-only' 'fail'
+            $cliLog = Join-Path $script:Tmp 'state-only-5995-cli.log'
+
+            $null = Invoke-FleetCheck $tmpShared $fake 'machine-s6' $cliLog   # pass 1: file fallback posts, state written
+            $dash = Join-Path $tmpShared 'dashboards/machine-machine-det.md'
+            Remove-Item $dash -Force -ErrorAction SilentlyContinue   # the dashboard no longer carries the alert
+            $out = Invoke-FleetCheck $tmpShared $fake 'machine-s6' $cliLog    # pass 2
+
+            $dash | Should -Not -Exist -Because 'the second pass must not post again'
+            $out | Should -Match 'Cooldown' -Because 'the state file alone must carry the memory'
+        }
+
+        # The scheduled task runs under pwsh 7, whose ConvertFrom-Json returns the
+        # hours of the state as DateTime. Converted back to text and parsed in the
+        # culture of a French seat, they were lost after the 12th of the month and
+        # had day and month swapped before: the seat was announced on every pass.
+        It 'reads its state file under pwsh 7 on a French seat (the engine of the scheduled task)' -Skip:($env:OS -ne 'Windows_NT' -or -not (Get-Command pwsh -ErrorAction SilentlyContinue)) {
+            $tmpShared = Join-Path $script:Tmp 'state-pwsh-5995'
+            $null = New-HeartbeatAt $tmpShared 'machine-s9' 3
+            $fake = New-FakeRsmRoot 'rsm-5995-state-pwsh' 'ok'
+            $cliLog = Join-Path $script:Tmp 'state-pwsh-5995-cli.log'
+
+            $null = Invoke-FleetCheck $tmpShared $fake 'machine-s9' $cliLog 'fr-FR'   # pass 1: the seat is announced
+            $out = Invoke-FleetCheck $tmpShared $fake 'machine-s9' $cliLog 'fr-FR'    # pass 2: nothing changed
+
+            $posts = @([System.IO.File]::ReadAllLines($cliLog) | Where-Object { $_ -match 'FLEET-ALERT' })
+            $posts.Count | Should -Be 1 -Because 'the second pass must find the hour written by the first'
+            $out | Should -Match 'Cooldown'
+        }
+
+        It 'does not remember a post that failed (the next pass announces the seat again)' -Skip:($env:OS -ne 'Windows_NT') {
+            $tmpShared = Join-Path $script:Tmp 'failed-5995'
+            $null = New-HeartbeatAt $tmpShared 'machine-s7' 3
+            $fake = New-FakeRsmRoot 'rsm-5995-failed' 'fail'
+            $cliLog = Join-Path $script:Tmp 'failed-5995-cli.log'
+
+            # 'dashboards' is a FILE: the CLI stub fails AND the file fallback cannot write.
+            [System.IO.File]::WriteAllText((Join-Path $tmpShared 'dashboards'), 'not a directory', [System.Text.UTF8Encoding]::new($false))
+
+            $out = Invoke-FleetCheck $tmpShared $fake 'machine-s7' $cliLog
+
+            $out | Should -Match 'Failed to write dashboard' -Because 'both posting paths must fail here'
+            $state = Join-Path $tmpShared 'listener-heartbeats/.fleet-alert-state-machine-det.json'
+            $remembered = $false
+            if (Test-Path $state) {
+                $remembered = ([System.IO.File]::ReadAllText($state) -match 'machine-s7')
+            }
+            $remembered | Should -BeFalse -Because 'a post that failed announced nothing'
+
+            # The path is usable again: the seat must still be announced.
+            Remove-Item (Join-Path $tmpShared 'dashboards') -Force
+            New-Item -ItemType Directory -Path (Join-Path $tmpShared 'dashboards') -Force | Out-Null
+            $null = Invoke-FleetCheck $tmpShared $fake 'machine-s7' $cliLog
+            (Get-FleetAlertCount $tmpShared) | Should -Be 1 -Because 'the failed post must have consumed nothing'
+        }
+
+        It 'reminds once a day through the state file' -Skip:($env:OS -ne 'Windows_NT') {
+            $tmpShared = Join-Path $script:Tmp 'reminder-state-5995'
+            $null = New-HeartbeatAt $tmpShared 'machine-s8' 3
+            $fake = New-FakeRsmRoot 'rsm-5995-reminder-state' 'ok'
+            $cliLog = Join-Path $script:Tmp 'reminder-state-5995-cli.log'
+
+            $null = Invoke-FleetCheck $tmpShared $fake 'machine-s8' $cliLog   # pass 1: announced
+            # The state file is the only memory (CLI mode: no dashboard file);
+            # its announcement is dated 25 h ago.
+            $state = Join-Path $tmpShared 'listener-heartbeats/.fleet-alert-state-machine-det.json'
+            $backdated = @{ named = @{ 'machine-s8' = (Get-Date).ToUniversalTime().AddHours(-25).ToString('yyyy-MM-ddTHH:mm:ssZ') } }
+            [System.IO.File]::WriteAllText($state, ($backdated | ConvertTo-Json -Depth 4), [System.Text.UTF8Encoding]::new($false))
+
+            $out = Invoke-FleetCheck $tmpShared $fake 'machine-s8' $cliLog    # pass 2: the reminder is due
+
+            $posts = @([System.IO.File]::ReadAllLines($cliLog) | Where-Object { $_ -match 'FLEET-ALERT' })
+            $posts.Count | Should -Be 2 -Because '25 h after the announcement the daily reminder is due'
+            $out | Should -Match 'daily reminder'
         }
     }
 }

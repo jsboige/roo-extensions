@@ -56,6 +56,19 @@ quelque soit le contexte. »
 - `<id8>` vient de `CLAUDE_CODE_SESSION_ID`, à défaut du nom du transcript `<id>.jsonl`.
 - Ce §0 prime sur le cas « session rendue » de 1.7, qui vaut pour un `/reprise` venu d'un pair ou d'un
   dispatch.
+- **L'exception de `lane-relaunch.py`** (31/12, demande de `po-2025:claudish`). Le user, le 30/12 à
+  13:58Z, verbatim : « Est-ce que tu pourras étudier le moyen de le faire toi-même? Il faudra le cas
+  échéant, désormais, que je vérifie si la session devant moi n'a pas fait sa passation et tu as
+  relancé une nouvelle session par derrière ». Le script (`scripts/lane-relaunch.py`, dépôt claudish)
+  refuse de lancer sans `[HANDOVER]` de la lane, après un message du user ou tant qu'une session du
+  dossier porte un cron ; il ouvre une session d'arrière-plan que le user retrouve dans son
+  historique. L'accord vaut machine par machine : c'est le geste
+  `claude --dangerously-skip-permissions` que le user a fait sur `myia-po-2025`. Une autre machine
+  s'ajoute à la ligne du §0 après ce même geste, jamais avant. Un `/reprise` venu d'un pair, d'un
+  WAKE ou d'un dispatch n'arme toujours pas.
+- Quatre phrases de « Ne pas faire » sont sorties pour tenir sous le plafond, chacune déjà dite dans
+  le corps : ne pas rejouer un cycle complet (introduction), pas de second cron (1.3 c), pas de `[DONE]`
+  sans preuve relue (§5), un canal muet n'est pas « rien à faire » (§3, point 1).
 - La clause « titulaire incertain » a été retirée : elle faisait supprimer leur cron à des lanes, ou les
   bloquait. Le contrat interdit son retour.
 - « même derrière un verrou ou un cron ancien » a quitté le corps pour tenir sous le plafond (#5924) ; le

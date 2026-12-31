@@ -3260,6 +3260,77 @@ const D5331_ENV_DENY = [
 for (const [name, tool, command] of D5331_ENV_DENY) {
   deny("#5331 " + name, tool, { command });
 }
+// Les options d'une enveloppe (revue ai-01 du 31/12). Les premieres etaient
+// refusees par `main` et passaient avec une liste FERMEE d'options ; les
+// suivantes passaient partout. Toutes affichent la sentinelle dans un vrai
+// bash (Git Bash, myia-ai-01), sauf `timeout -fv` (une version de `timeout`
+// sans ces options courtes).
+const D5331_OPTIONS_DENY = [
+  // refusees par `main` : la liste d'options ne doit pas les rouvrir
+  "xargs -rn1 cat .env", "xargs -0r cat .env", "xargs -0n1 cat .env", "xargs -rt cat .env",
+  "xargs -x cat .env", "xargs -i cat .env", "xargs -l cat .env", "xargs -p cat .env",
+  "xargs -- cat .env", "xargs --replace cat .env", "xargs --process-slot-var=X cat .env",
+  "nice --10 cat .env", "nice -- cat .env", "timeout -v 5 cat .env", "timeout -fv 5 cat .env",
+  "timeout -vk1 5 cat .env", "timeout -- 5 cat .env",
+  // passaient sur `main`
+  "env -uHOME cat .env", "env -vu HOME cat .env", "env -S cat .env",
+  "env --default-signal=PIPE cat .env", "exec -cla z cat .env", "nice --adjustment 5 cat .env",
+  "nice -n 5 -- cat .env", "timeout --kill-after 1 5 cat .env", "timeout --signal KILL 5 cat .env",
+  "stdbuf -o L cat .env", "stdbuf --output L cat .env", "xargs -P 4 cat .env",
+  "xargs -rI X cat .env", "xargs -i nice -n 1 cat .env",
+];
+for (const command of D5331_OPTIONS_DENY) {
+  deny("#5331 options : " + command, "Bash", { command });
+}
+// Le mot pris pour la VALEUR d'une option n'est pas la commande : rien n'est lu.
+for (const command of ["env -u cat ls .env", "xargs -n 1 ls .env", "xargs -rn1 grep -c x .env", "xargs -I FILE cp FILE .env"]) {
+  pass("#5331 options, rien n'est affiche : " + command, "Bash", { command });
+}
+// Comparer les NOMS de deux fichiers (mesure du 31/12 sur les commandes reelles
+// de la flotte) : `sort`, ajoute le 30/12, prenait pour operande la substitution
+// ecrite APRES la `)` qui le ferme. Aucune de ces formes ne montre une valeur.
+const D5331_NAMES_PASS = [
+  "diff <(sed 's/=.*//' a/.env | sort) <(sed 's/=.*//' b/.env | sort)",
+  "diff <(sed -E 's/=.*//' a/.env | sort) <(sed -E 's/=.*//' b/.env | sort) | head",
+  "diff <(cut -d= -f1 a/.env | sort -u) <(cut -d= -f1 b/.env | sort -u)",
+  "comm -23 <(cut -d= -f1 a/.env | sort) <(cut -d= -f1 b/.env | sort)",
+  "diff <(grep -oE '^[A-Z_]+' a/.env | LC_ALL=C sort) <(grep -oE '^[A-Z_]+' b/.env | LC_ALL=C sort)",
+  "paste <(cut -d= -f1 a/.env | sort) <(cut -d= -f1 b/.env | sort) <(cut -d= -f1 c/.env | sort)",
+];
+for (const command of D5331_NAMES_PASS) {
+  pass("#5331 noms compares, rien n'est affiche : " + command, "Bash", { command });
+}
+// Ce que la regle ne leve pas : une lecture dans la substitution, un operande de
+// la commande exterieure, une redirection, et ce que `main` refusait deja.
+const D5331_NAMES_DENY = [
+  "diff <(sort a/.env) <(sort b/.env)",
+  "diff <(cut -d= -f1 a/.env | sort) <(sort b/.env)",
+  "diff <(echo x | sort) <(cat b/.env)",
+  "comm -3 <(cut -d= -f1 a/.env | sort) b/.env",
+  "comm -3 <(echo x | sort) <(echo y) b/.env",
+  "diff <(echo x | sort a/.env) <(echo y | sort)",
+  "cat <(echo x | sort) .env",
+  "cat <(echo x | sort) <(echo y) < .env",
+  "cat <(sort x.txt) <(sed 's/=.*//' .env)",
+  "cat <(echo x | head) <(sed 's/=.*//' .env)",
+];
+for (const command of D5331_NAMES_DENY) {
+  deny("#5331 filtre en fin de substitution : " + command, "Bash", { command });
+}
+// Un mutant par borne : sans elle, un temoin de refus passe.
+const D5331_NAMES_MUTANTS = [
+  ["tube", 'mm[0][0] !== "|" || ', "", "cat <(sort x.txt) <(sed 's/=.*//' .env)"],
+  ["programmes", "!PIPE_FILTER_RE.test(matchedVerbName(mm[0]))", "false", "cat <(echo x | head) <(sed 's/=.*//' .env)"],
+  ["operande-propre", "if (own.hit) return { hit: own.hit, doubtful: false };", "", "diff <(echo x | sort a/.env) <(echo y | sort)"],
+  ["reste", "segmentFrom = cut.tail;", "segmentFrom = segmentBound;", "comm -3 <(echo x | sort) <(echo y) b/.env"],
+];
+for (const [name, from, to, command] of D5331_NAMES_MUTANTS) {
+  check(
+    "#5331 mutant filtre-" + name + " laisse passer : " + command,
+    verdictOn(mutantHook("5331-filtre-" + name, from, to), "Bash", { command }) === 0,
+    "witness is not discriminating: denied on the mutant too"
+  );
+}
 // Les 13 chaines : la chaine tient le verbe, le shell ne lit rien (temoin du
 // 30/12, PowerShell 5.1 et 7 : rien n'est affiche, la sentinelle est
 // absente). Elles etaient refusees a tort (point 3 de la decision).
@@ -8787,6 +8858,7 @@ timed("#5331 : 2000 x 'cat \"$(…)\" a.txt ' (60 Ko), sans cible", "Bash", { co
 timed("#5331 : 2000 x '{ cat a.txt; } < \"a b/notes.txt\" ' (66 Ko), sans cible", "Bash", { command: '{ cat a.txt; } < "a b/notes.txt" '.repeat(2000) }, 0);
 timed("#5331 : 1999 x '{ cat a.txt; } < \"a b/notes.txt\" ' puis la cible (66 Ko), cible a la derniere", "Bash", { command: '{ cat a.txt; } < "a b/notes.txt" '.repeat(1999) + "{ cat; } < \"a b/" + K5331 + "\"" }, 2);
 timed("#5331 : 200 x 'cat \"$(…)\" a.txt ' puis la cible (6 Ko), cible a la derniere", "Bash", { command: ("cat " + SMALL5331 + " a.txt ").repeat(200) + "cat " + SMALL5331 + " " + K5331 }, 2);
+timed("#5331 : 3000 x 'diff <(cut x | sort) <(cut y | sort); ' (110 Ko), sans cible", "Bash", { command: "diff <(cut x | sort) <(cut y | sort); ".repeat(3000) }, 0);
 timed("#5331 : 1999 x 'cat \"$(…)\" a.txt ' puis la cible, mention de cmd (60 Ko)", "Bash", { command: ("cat " + SMALL5331 + " a.txt ").repeat(1999) + "cat " + SMALL5331 + " " + K5331 + " # cmd" }, 2);
 
 // --- #5912 : l'environnement utilisateur (registre) et l'environnement du processus ---
@@ -9099,6 +9171,142 @@ const P5912R_SH = [
 ];
 for (const [name, command] of P5912R_SH) {
   pass("#5912 R Bash : " + name, "Bash", { command });
+}
+
+// --- #5912 : le suivi de la valeur d'une variable (bash) ---
+
+const T5912T_SH_DENY = [
+  ["valeur affichee : echo", "K=$(printenv GH_TOKEN); echo \"$K\""],
+  ["valeur affichee : printf '%s'", "K=$(printenv GH_TOKEN); printf '%s' \"$K\""],
+  ["valeur affichee : printf \"%s\\n\"", "K=$(printenv GH_TOKEN); printf \"%s\\n\" \"$K\""],
+  ["valeur affichee : echo sans guillemets", "K=$(printenv GH_TOKEN); echo $K"],
+  ["valeur affichee : echo ${K}", "K=$(printenv GH_TOKEN); echo ${K}"],
+  ["valeur affichee : affectation collee", "K=\"$(printenv GH_TOKEN)\"; echo \"$K\""],
+  ["valeur affichee : export", "export K=$(printenv GH_TOKEN); echo \"$K\""],
+  ["valeur affichee : deux lignes", "K=$(printenv GH_TOKEN)\necho \"$K\""],
+  ["valeur affichee : deux lignes (bis)", "K=$(printenv GH_TOKEN)\necho \"$K\""],
+  ["valeur copiee : K2=$K", "K=$(printenv GH_TOKEN); K2=$K; echo \"$K2\""],
+  ["valeur copiee : H=\"$K\"", "K=$(printenv GH_TOKEN); H=\"$K\"; printf '%s' \"$H\""],
+  ["valeur dans une substitution imbrique", "K=$(printenv GH_TOKEN); H=$(echo \"$K\"); echo \"$H\""],
+  ["compte par wc -c", "K=$(printenv GH_TOKEN); echo \"$K\" | wc -c"],
+  ["interpreteur : valeur en prefixe", "T=$(printenv GH_TOKEN) bash -c 'echo \"$T\"'"],
+  ["interpreteur : bash -c", "T=$(printenv GH_TOKEN); bash -c 'echo \"$T\"'"],
+  ["interpreteur : sh -c", "T=$(printenv GH_TOKEN); sh -c \"echo $T\""],
+  ["eval", "T=$(printenv GH_TOKEN); eval 'echo $T'"],
+  ["eval (double)", "T=$(printenv GH_TOKEN); eval \"echo \\\"$T\\\"\""],
+  ["for : valeur du tableau", "for K in $(printenv GH_TOKEN); do echo \"$K\"; done"],
+  ["substitution affichee", "echo \"$(printenv GH_TOKEN)\""],
+  ["substitution affichee | wc -c", "echo \"$(printenv GH_TOKEN)\" | wc -c"],
+  ["substitution imbrique", "H=$(echo \"$(printenv GH_TOKEN)\"); echo \"$H\""],
+  ["sudo printenv", "sudo printenv GH_TOKEN"],
+  ["timeout printenv", "timeout 5 printenv GH_TOKEN"],
+  ["printenv dans un if", "if true; then printenv GH_TOKEN; fi"],
+  ["substitution dans un if", "if true; then echo \"$(printenv GH_TOKEN)\"; fi"],
+  ["substitution dans un for", "for K in a b; do echo \"$(printenv GH_TOKEN)\"; done"],
+  ["xargs printenv", "echo a | xargs printenv GH_TOKEN"],
+  ["nohup printenv", "nohup printenv GH_TOKEN"],
+  ["env printenv", "env printenv GH_TOKEN"],
+  ["printenv apres !", "! printenv GH_TOKEN"],
+  ["printenv apres time", "time printenv GH_TOKEN"],
+  ["printenv apres command", "command printenv GH_TOKEN"],
+  ["printenv apres exec", "exec printenv GH_TOKEN"],
+  ["printenv apres nice", "nice printenv GH_TOKEN"],
+  ["bash -c avec substitution", "bash -c 'echo \"$(printenv GH_TOKEN)\"'"],
+  ["bash -c printenv", "bash -c 'printenv GH_TOKEN'"],
+  ["eval avec substitution", "eval 'echo \"$(printenv GH_TOKEN)\"'"],
+  ["printenv | wc -c", "printenv GH_TOKEN | wc -c"],
+];
+for (const [name, command] of T5912T_SH_DENY) {
+  deny("T5912T_SH Bash : " + name, "Bash", { command });
+}
+const T5912T_SH_PASS = [
+  ["valeur reaffectee : passe", "K=$(printenv GH_TOKEN); K=other; echo \"$K\""],
+  ["sans source : H=$(echo \"$K\")", "H=$(echo \"$K\"); echo \"$H\""],
+  ["redirection vers /dev/null", "K=$(printenv GH_TOKEN); echo \"$K\" > /dev/null"],
+  ["longueur ${#K}", "K=$(printenv GH_TOKEN); echo \"len ${#K}\""],
+  ["test -n", "K=$(printenv GH_TOKEN); if [ -n \"$K\" ]; then echo set; fi"],
+  ["test -n &&", "K=$(printenv GH_TOKEN); test -n \"$K\" && echo set"],
+  ["en-tete HTTP", "K=$(printenv GH_TOKEN); curl -s -H \"Authorization: Bearer $K\" https://example.invalid/x"],
+  ["en-tete gh api", "K=$(printenv GH_TOKEN); gh api -H \"Authorization: token $K\" user"],
+  ["presence ${K:+set}", "K=$(printenv GH_TOKEN); echo \"x${K:+set}\""],
+  ["docker login -p", "K=$(printenv GH_TOKEN); docker login -p \"$K\""],
+  ["usage avant la source", "echo \"$K\"; K=$(printenv GH_TOKEN)"],
+  ["unset avant usage", "K=$(printenv GH_TOKEN); unset K; echo \"$K\""],
+  ["for : corps sans valeur", "for K in $(printenv GH_TOKEN); do echo len; done"],
+  ["substitution affichee vers /dev/null", "echo \"$(printenv GH_TOKEN)\" > /dev/null"],
+  ["test -n sur substitution", "if [ -n \"$(printenv GH_TOKEN)\" ]; then echo set; fi"],
+  ["en-tete sur substitution", "curl -s -H \"Authorization: Bearer $(printenv GH_TOKEN)\" https://example.invalid/x"],
+  ["affectation seule : passe", "K=$(printenv GH_TOKEN)"],
+  ["printenv vers /dev/null", "printenv GH_TOKEN > /dev/null"],
+];
+for (const [name, command] of T5912T_SH_PASS) {
+  pass("T5912T_SH Bash : " + name, "Bash", { command });
+}
+
+// --- #5912 : le suivi de la valeur d'un vidage (bash) ---
+
+const T5912P_SH_DENY = [
+  ["vidage dans une variable : echo", "K=$(env); echo \"$K\""],
+  ["vidage dans une variable : printf", "E=$(printenv); printf '%s' \"$E\""],
+  ["vidage : longueur", "K=$(env); echo ${#K}"],
+  ["vidage : test -n", "K=$(env); if [ -n \"$K\" ]; then echo set; fi"],
+  ["vidage dans un for", "for L in $(env); do echo \"$L\"; done"],
+  ["vidage dans un here-string", "while read L; do echo \"$L\"; done <<< \"$(env)\""],
+  ["vidage : affectation seule", "K=$(env)"],
+  ["vidage : affectation collee", "K=\"$(printenv)\"; echo \"$K\""],
+  ["vidage : export", "export K=$(env); env | grep -c K"],
+  ["vidage : grep dans un here-string", "K=$(env); grep PATH <<< \"$K\""],
+  ["vidage : vers /dev/null", "K=$(env); echo \"$K\" > /dev/null"],
+  ["interpreteur : substitution", "bash -c \"echo $(printenv GH_TOKEN)\""],
+  ["interpreteur : affectation puis echo", "bash -c 'K=$(printenv GH_TOKEN); echo \"$K\"'"],
+  ["read -r", "read -r K <<< \"$(printenv GH_TOKEN)\"; echo \"$K\""],
+  ["printf -v", "printf -v K '%s' \"$(printenv GH_TOKEN)\"; echo \"$K\""],
+  ["mapfile", "mapfile -t A < <(printenv GH_TOKEN); echo \"${A[0]}\""],
+  ["here-doc non cite", "K=$(printenv GH_TOKEN); cat <<EOF\n$K\nEOF"],
+  ["valeur concatenee", "K=$(printenv GH_TOKEN); OTHER=\"x$K\"; echo \"${OTHER}\""],
+  ["sous-chaine ${K:0:4}", "K=$(printenv GH_TOKEN); echo \"${K:0:4}\""],
+  ["prefixe ${K#abc}", "K=$(printenv GH_TOKEN); echo \"${K#abc}\""],
+  ["defaut ${OTHER:-$K}", "K=$(printenv GH_TOKEN); echo \"${OTHER:-$K}\""],
+  ["majuscule ${K^}", "K=$(printenv GH_TOKEN); echo \"${K^}\""],
+  ["commande \"${K}\"", "K=$(printenv GH_TOKEN); \"${K}\""],
+  ["time -p", "K=$(printenv GH_TOKEN); time -p echo \"$K\""],
+  ["sudo -u root", "K=$(printenv GH_TOKEN); sudo -u root echo \"$K\""],
+  ["xargs -I", "K=$(printenv GH_TOKEN); xargs -I{} curl -s -H \"Authorization: Bearer {}\" https://example.invalid/x <<< \"$K\""],
+  ["bash -c : sous-chaine", "T=$(printenv GH_TOKEN); bash -c 'echo \"${T:0:4}\"'"],
+  ["for : substitution non citee", "for f in a b; do echo $(printenv GH_TOKEN); done"],
+  ["if : substitution non citee", "if true; then echo $(printenv GH_TOKEN); fi"],
+  ["for : variable", "K=$(printenv GH_TOKEN); for f in a b; do echo \"$K\"; done"],
+  ["intermediaire : en-tete", "H=$(echo \"$(printenv GH_TOKEN)\"); curl -s -H \"Authorization: Bearer $H\" https://example.invalid/x"],
+  ["then echo", "then echo \"$(printenv GH_TOKEN)\""],
+  ["do echo", "do echo \"$(printenv GH_TOKEN)\"; done"],
+  ["if ! echo | grep -q", "if ! echo \"$(printenv GH_TOKEN)\" | grep -q x; then echo no; fi"],
+  ["tee /dev/null", "echo \"$(printenv GH_TOKEN)\" | tee /dev/null"],
+  ["vers un fichier", "echo \"$(printenv GH_TOKEN)\" > out.txt"],
+  ["variable vers un fichier", "K=$(printenv GH_TOKEN); echo \"$K\" > out.txt"],
+  ["variable | tee /dev/null", "K=$(printenv GH_TOKEN); echo \"$K\" | tee /dev/null"],
+];
+for (const [name, command] of T5912P_SH_DENY) {
+  deny("T5912P_SH Bash : " + name, "Bash", { command });
+}
+const T5912P_SH_PASS = [
+  ["interpreteur : en-tete", "bash -c 'K=$(printenv GH_TOKEN); curl -s -H \"Authorization: Bearer $K\" https://example.invalid/x'"],
+  ["here-doc cite : passe", "K=$(printenv GH_TOKEN); cat <<'EOF'\n$K\nEOF"],
+  ["here-doc lu par bash", "K=$(printenv GH_TOKEN); bash <<EOF\ncurl -s -H \"Authorization: Bearer $K\" https://example.invalid/x\nEOF"],
+  ["commentaire : passe", "K=$(printenv GH_TOKEN); # echo \"$K\""],
+  ["antislash : passe", "K=$(printenv GH_TOKEN); echo \\$K"],
+  ["guillemets simples : passe", "K=$(printenv GH_TOKEN); echo '$K'"],
+  ["env -i", "K=$(printenv GH_TOKEN); env -i curl -s -H \"Authorization: Bearer $K\" https://example.invalid/x"],
+  ["bash -c : en-tete", "T=$(printenv GH_TOKEN); bash -c 'curl -s -H \"Authorization: Bearer $T\" https://example.invalid/x'"],
+  ["bash -c : test", "T=$(printenv GH_TOKEN); bash -c 'if [ -n \"$T\" ]; then echo set; fi'"],
+  ["bash -c : longueur", "T=$(printenv GH_TOKEN); bash -c 'echo ${#T}'"],
+  ["en-tete sur substitution : passe", "curl -s -H \"Authorization: Bearer $(printenv GH_TOKEN)\" https://example.invalid/x"],
+  ["test -n sur substitution : passe", "if [ -n \"$(printenv GH_TOKEN)\" ]; then echo set; fi"],
+  ["while : test -n", "while [ -n \"$(printenv GH_TOKEN)\" ]; do break; done"],
+  ["redirection 2>&1 >/dev/null", "echo \"$(printenv GH_TOKEN)\" 2>&1 >/dev/null"],
+  ["variable 2>&1 >/dev/null", "K=$(printenv GH_TOKEN); echo \"$K\" 2>&1 >/dev/null"],
+];
+for (const [name, command] of T5912P_SH_PASS) {
+  pass("T5912P_SH Bash : " + name, "Bash", { command });
 }
 
 console.log(
