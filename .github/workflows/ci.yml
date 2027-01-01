@@ -1086,6 +1086,16 @@ jobs:
       - name: Run pr-review-and-merge dry-run suite (#5281)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/pr-review-and-merge.dryrun.Tests.ps1 -CI
+      # #6071: the NON-INTERACTIVE path of the same merge guard (pinned head, kept
+      # squash message, approval by the identity that is not the author) is driven
+      # as a powershell.exe 5.1 child with a stubbed `gh`, exactly like the
+      # dry-run suite above; the whole Describe is skipped when the host is not
+      # Windows ($env:OS -ne 'Windows_NT'), so unit-pester's ubuntu runner never
+      # executes an assertion of it. Without this step its tests would be
+      # skipped in EVERY job and the pester-census would name them.
+      - name: Run pr-review-and-merge non-interactive suite (#6071)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/pr-review-and-merge.noninteractive.Tests.ps1 -CI
       # #5464: worker-rescue-delivered-content.Tests.ps1's second block (22 Its, from
       # line 229) runs the REAL Worker functions through cmd /c on throw-away git
       # repositories, under -Skip:($env:OS -ne 'Windows_NT'); unit-pester's ubuntu

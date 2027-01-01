@@ -28,6 +28,36 @@
 # branche de tete de cette PR comme sa base (Get-PullRequestsBasedOn ; liste illisible =
 # refus) — `--delete-branch` la fermerait sans fusion et sans reouverture possible.
 # Jamais contourne par -Force. Lue avant le tier-gate et relue juste avant gh pr merge.
+#
+# #6071 : tete epinglee, message de squash conserve, chemin NON INTERACTIF.
+# -HeadSha epingle la tete revue : si la tete de la PR n'est plus celle-la, le run
+# refuse AVANT toute ecriture, et `gh pr merge --match-head-commit` refuse de meme.
+# Sans -HeadSha, c'est la tete lue au debut du run qui est passee.
+# -Subject / -BodyFile portent le message du squash ; sans eux, le titre de la PR
+# suivi de « (#N) » et les trailers du dernier commit (Lane:, Co-Authored-By:) —
+# le message d'aujourd'hui (« Merge PR #N ») jetait le titre du changement et la
+# trace de lane.
+# -ReviewFile selectionne le chemin NON INTERACTIF : plus aucune question n'est posee
+# (ni checklist, ni confirmation), la revue du fichier est postee comme approbation
+# par l'identite qui n'est pas l'auteur (gh-as.ps1), puis reviewDecision est relu et
+# doit valoir APPROVED. Sans -ReviewFile, le chemin interactif d'aujourd'hui reste
+# (la seule chose qui change : le message du squash, qui est le defaut demande).
+#
+# Codes de refus du chemin non interactif (ordre de reference : commentaire 1 de #6071) :
+#   2 = usage ou fichier manquant (revue, corps, message du dernier commit, trailer Lane)
+#   3 = la tete a bouge : la tete epinglee n'est plus celle de la PR
+#   4 = les checks : reponse illisible, liste vide, champ manquant, gate absente, ou un
+#       check quelconque de la tete rouge ou en attente
+#   5 = l'approbation n'a pas ete relue APPROVED
+#   7 = label restreint (critical, security, harness-change)
+#   8 = la PR ferme une issue (closingIssuesReferences)
+#   9 = la fusion a echoue (gh pr merge non nul, ou l'etat relu n'est pas MERGED)
+#  10 = chemin sous plafond (.claude/rules, .claude/configs, .claude/commands, CLAUDE.md)
+# Chaque refus a son interrupteur pour passer outre : -AllowRestrictedLabel,
+# -AllowClosesIssue, -AllowCappedPath. -Force n'a pas d'effet sur ce chemin : un
+# controle illisible ne se contourne pas. Le tier-gate (autorite de fusion de la
+# machine) reste applique, verifie au moment de la fusion sur ce chemin. Une PR
+# fermee reste refusee en 1 (garde existante, en amont de ce chemin).
 
 param(
     [Parameter(Mandatory=$true)]
@@ -40,7 +70,35 @@ param(
     [switch]$Force,
 
     [Parameter(Mandatory=$false)]
-    [string]$Repo = "jsboige/roo-extensions"
+    [string]$Repo = "jsboige/roo-extensions",
+
+    # --- #6071 : tete epinglee, message de squash, chemin non interactif ---
+    [Parameter(Mandatory=$false)]
+    [string]$HeadSha,
+
+    [Parameter(Mandatory=$false)]
+    [string]$Subject,
+
+    [Parameter(Mandatory=$false)]
+    [string]$BodyFile,
+
+    [Parameter(Mandatory=$false)]
+    [string]$ReviewFile,
+
+    [Parameter(Mandatory=$false)]
+    [switch]$AllowRestrictedLabel,
+
+    [Parameter(Mandatory=$false)]
+    [switch]$AllowClosesIssue,
+
+    [Parameter(Mandatory=$false)]
+    [switch]$AllowCappedPath,
+
+    [Parameter(Mandatory=$false)]
+    [string]$Approver,
+
+    [Parameter(Mandatory=$false)]
+    [string]$MergeIdentity
 )
 
 $ErrorActionPreference = "Stop"
@@ -178,6 +236,239 @@ function Assert-NothingStackedAbove {
     exit 1
 }
 
+# === #6071 : les faits que REST ne rend pas, et le message de squash ===
+
+# La requete des faits de fusion (#6071). Le nom de workflow d'un check-run ne sort
+# que de checkSuite.workflowRun.workflow.name : sans lui, deux jobs homonymes de deux
+# workflows differents ne sont pas distinguables, et un check relance par une version
+# plus recente de lui-meme laisse deux lignes de meme nom dans le rollup.
+$script:MergeFactsQuery = @'
+query($owner:String!,$name:String!,$number:Int!){
+  repository(owner:$owner,name:$name){
+    pullRequest(number:$number){
+      isDraft
+      closingIssuesReferences(first:50){ pageInfo{ hasNextPage } nodes{ number } }
+      statusCheckRollup{ contexts(first:100){ pageInfo{ hasNextPage } nodes{
+        ... on CheckRun { name status conclusion startedAt databaseId checkSuite { workflowRun { workflow { name } } } }
+        ... on StatusContext { context state }
+      } } }
+    }
+  }
+}
+'@
+
+function Get-PrMergeFacts {
+    <#
+    .SYNOPSIS
+        Les faits de fusion que l'API REST ne rend pas : le caractere brouillon, les
+        issues fermees par la PR, et le nom de workflow de chaque check-run.
+    .DESCRIPTION
+        #6071 : un check-run qui a tourne deux fois (relance par une version plus
+        recente de lui-meme) laisse DEUX lignes de meme nom dans le rollup ; celle a
+        lire est la DERNIERE. REST ne rend ni closingIssuesReferences, ni isDraft, ni
+        le workflow : UN appel GraphQL.
+        Une reponse illisible est Ok = $false : une liste de checks qu'on n'a pas lue
+        n'est pas une liste vide (#6071 : « un controle illisible est un refus »).
+    .OUTPUTS
+        @{ Ok = bool; Checks = object[]; ClosingIssues = int[]; IsDraft = bool; Error }
+        Checks : Name, Status, Conclusion, Id, StartedAt, WorkflowName (majuscules).
+    #>
+    param(
+        [Parameter(Mandatory)][string]$Repo,
+        [Parameter(Mandatory)][int]$Number
+    )
+
+    $parts = "$Repo".Split('/')
+    if ($parts.Count -lt 2) {
+        return [pscustomobject]@{ Ok = $false; Checks = @(); ClosingIssues = @(); IsDraft = $false; Error = "repo illisible: '$Repo'" }
+    }
+
+    # La requete tient sur UNE ligne : un argument natif ne transporte pas de saut de
+    # ligne fiable sous 5.1 comme sous 7.
+    $query = ($script:MergeFactsQuery -replace "\r?\n", ' ')
+    $savedEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $raw = @(& gh api graphql -F "query=$query" -F "owner=$($parts[0])" -F "name=$($parts[1])" -F "number=$Number" 2>$null)
+    $exit = $LASTEXITCODE
+    $ErrorActionPreference = $savedEap
+
+    if ($exit -ne 0 -or $raw.Count -eq 0) {
+        return [pscustomobject]@{ Ok = $false; Checks = @(); ClosingIssues = @(); IsDraft = $false; Error = "gh api graphql exit $exit" }
+    }
+    $payload = $null
+    try { $payload = (($raw -join "`n") | ConvertFrom-Json) } catch { $payload = $null }
+    $pr = $null
+    if ($payload -and $payload.data -and $payload.data.repository) { $pr = $payload.data.repository.pullRequest }
+    if (-not $pr) {
+        return [pscustomobject]@{ Ok = $false; Checks = @(); ClosingIssues = @(); IsDraft = $false; Error = "reponse GraphQL illisible" }
+    }
+
+    # Une page coupee n'est pas une lecture complete : ce qui suit peut etre rouge.
+    $cut = @($pr.statusCheckRollup.contexts.pageInfo, $pr.closingIssuesReferences.pageInfo | Where-Object { $_ -and $_.hasNextPage })
+    if ($cut.Count -gt 0) {
+        return [pscustomobject]@{ Ok = $false; Checks = @(); ClosingIssues = @(); IsDraft = $false; Error = "plus d'une page de checks ou d'issues fermees" }
+    }
+
+    $checks = @()
+    $nodes = @()
+    if ($pr.statusCheckRollup -and $pr.statusCheckRollup.contexts) { $nodes = @($pr.statusCheckRollup.contexts.nodes) }
+    foreach ($node in $nodes) {
+        if (-not $node) { continue }
+        # Un statut legacy (commit status) : pas de workflow, pas de startedAt.
+        if ($node.PSObject.Properties['context'] -and "$($node.context)") {
+            $checks += [pscustomobject]@{
+                Name = "$($node.context)"; Status = 'COMPLETED'; Conclusion = "$($node.state)".ToUpperInvariant()
+                Id = $null; StartedAt = $null; WorkflowName = ''
+            }
+            continue
+        }
+        $name = if ($node.PSObject.Properties['name']) { "$($node.name)" } else { '' }
+        $status = if ($node.PSObject.Properties['status']) { "$($node.status)" } else { '' }
+        $conclusion = if ($node.PSObject.Properties['conclusion']) { "$($node.conclusion)" } else { '' }
+        # Un champ manquant est un refus : un check sans nom ou sans statut n'est pas
+        # un check vert, c'est un check illisible (#6071).
+        if (-not $name -or -not $status) {
+            return [pscustomobject]@{ Ok = $false; Checks = @(); ClosingIssues = @(); IsDraft = $false; Error = "check-run sans nom ou sans statut" }
+        }
+        if ($status -eq 'COMPLETED' -and -not $conclusion) {
+            return [pscustomobject]@{ Ok = $false; Checks = @(); ClosingIssues = @(); IsDraft = $false; Error = "check-run '$name' termine sans conclusion" }
+        }
+        $workflow = ''
+        if ($node.PSObject.Properties['checkSuite'] -and $node.checkSuite -and $node.checkSuite.workflowRun -and $node.checkSuite.workflowRun.workflow) {
+            $workflow = "$($node.checkSuite.workflowRun.workflow.name)"
+        }
+        $id = $null
+        if ($node.PSObject.Properties['databaseId'] -and $node.databaseId) { $id = [int64]$node.databaseId }
+        $started = $null
+        if ($node.PSObject.Properties['startedAt'] -and $node.startedAt) { $started = "$($node.startedAt)" }
+        $checks += [pscustomobject]@{
+            Name = $name; Status = $status.ToUpperInvariant(); Conclusion = $conclusion.ToUpperInvariant()
+            Id = $id; StartedAt = $started; WorkflowName = $workflow
+        }
+    }
+
+    $closing = @()
+    if ($pr.closingIssuesReferences) {
+        $closing = @($pr.closingIssuesReferences.nodes | Where-Object { $_ } | ForEach-Object { [int]$_.number })
+    }
+    $isDraft = $false
+    if ($pr.PSObject.Properties['isDraft']) { $isDraft = [bool]$pr.isDraft }
+
+    return [pscustomobject]@{ Ok = $true; Checks = $checks; ClosingIssues = $closing; IsDraft = $isDraft; Error = $null }
+}
+
+function Get-PrMergeMessage {
+    <#
+    .SYNOPSIS
+        Le message de squash : le fichier -BodyFile s'il est donne, sinon le titre de
+        la PR suivi de « (#N) » et les trailers du dernier commit (Lane:, Co-Authored-By:).
+    .DESCRIPTION
+        #6071 : le script jetait le message du commit (sujet « Merge PR #N », corps
+        « Automated merge by coordinator after review approval. ») : le titre du
+        changement et le trailer de lane disparaisaient de main. Sans -BodyFile, le
+        corps est reconstruit depuis le dernier commit de la PR.
+        gh prend --body-file, pas --body : le corps est donc ecrit dans un fichier.
+    .OUTPUTS
+        @{ Ok = bool; Subject = string; BodyPath = string; BodyText = string; Error }
+    #>
+    param(
+        [Parameter(Mandatory)][string]$Repo,
+        [Parameter(Mandatory)][string]$HeadSha,
+        [Parameter(Mandatory)][string]$Title,
+        [Parameter(Mandatory)][int]$Number,
+        [string]$Subject,
+        [string]$BodyFile
+    )
+
+    $finalSubject = if ($Subject -and $Subject.Trim()) { $Subject.Trim() } else { "$Title (#$Number)" }
+    $fail = {
+        param([string]$Reason)
+        [pscustomobject]@{ Ok = $false; Subject = $finalSubject; BodyPath = ''; BodyText = ''; Error = $Reason }
+    }
+
+    $bodyText = ''
+    $bodyPath = ''
+    if ($BodyFile) {
+        if (-not (Test-Path -LiteralPath $BodyFile -PathType Leaf)) {
+            return & $fail "fichier de corps introuvable: '$BodyFile'"
+        }
+        try { $bodyText = [System.IO.File]::ReadAllText($BodyFile) } catch { $bodyText = '' }
+        if (-not $bodyText.Trim()) {
+            return & $fail "fichier de corps vide: '$BodyFile'"
+        }
+        $bodyPath = (Resolve-Path -LiteralPath $BodyFile).Path
+    } else {
+        $r = Invoke-GhApiJson -Url "repos/$Repo/commits/$HeadSha" -Jq '{message: .commit.message}'
+        if (-not $r.Ok) {
+            return & $fail "dernier commit illisible ($($r.Error))"
+        }
+        $message = ''
+        try { $message = (@($r.Lines)[0] | ConvertFrom-Json).message } catch { $message = '' }
+        if (-not $message) {
+            return & $fail "message du dernier commit illisible"
+        }
+        $trailers = @($message -split "`r?`n" | Where-Object { $_ -match '^(Lane|Co-Authored-By):' })
+        if ($trailers.Count -eq 0) {
+            return & $fail "le dernier commit ne porte aucun trailer (Lane:, Co-Authored-By:)"
+        }
+        $bodyText = ($trailers -join "`n")
+        $bodyPath = [System.IO.Path]::GetTempFileName()
+        [System.IO.File]::WriteAllText($bodyPath, $bodyText, (New-Object System.Text.UTF8Encoding($false)))
+    }
+
+    return [pscustomobject]@{ Ok = $true; Subject = $finalSubject; BodyPath = $bodyPath; BodyText = $bodyText; Error = $null }
+}
+
+function Get-PrReviewDecision {
+    <#
+    .SYNOPSIS
+        Le champ reviewDecision de la PR, relu apres l'approbation.
+    .DESCRIPTION
+        #6071 : le champ de GitHub (GraphQL) fait foi — c'est lui qui bloque la
+        fusion quand la branche exige une revue. Une reponse illisible n'est PAS une
+        approbation : aucun repli sur les revues REST, qui montrent une approbation
+        posee sur un commit plus ancien.
+        Le champ suit l'approbation avec un peu de retard : trois lectures au plus,
+        a trois secondes, tant qu'il n'est pas tranche.
+    .OUTPUTS
+        @{ Ok = bool; Decision = string }
+    #>
+    param(
+        [Parameter(Mandatory)][string]$Repo,
+        [Parameter(Mandatory)][int]$Number
+    )
+
+    $read = [pscustomobject]@{ Ok = $false; Decision = $null }
+    foreach ($try in 1..3) {
+        if ($try -gt 1) { Start-Sleep -Seconds 3 }
+        $savedEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        $raw = @(& gh pr view $Number --repo $Repo --json reviewDecision --jq .reviewDecision 2>$null)
+        $exit = $LASTEXITCODE
+        $ErrorActionPreference = $savedEap
+        $value = if ($exit -eq 0 -and $raw.Count -gt 0) { "$($raw[-1])".Trim() } else { '' }
+        $read = if ($value -and $value -ne 'null') { [pscustomobject]@{ Ok = $true; Decision = $value } }
+                else { [pscustomobject]@{ Ok = $false; Decision = $null } }
+        if ($read.Decision -in @('APPROVED', 'CHANGES_REQUESTED')) { break }
+    }
+    return $read
+}
+
+function Send-DashboardReport {
+    # Le rapport de fusion part sur le dashboard workspace (canal principal). Le
+    # workspace est nomme EXPLICITEMENT (#5870) : sans lui, l'ecriture part sur le
+    # defaut du serveur MCP, qui peut etre le dossier du paquet serveur.
+    param([Parameter(Mandatory)][string]$Content)
+    $workspaceName = Split-Path -Leaf (Resolve-Path "$PSScriptRoot\..\..").Path
+    $reportArgsObj = [ordered]@{ action = 'append'; type = 'workspace'; workspace = $workspaceName; tags = @('DONE', 'pr-merge'); content = $Content }
+    $reportArgs = $reportArgsObj | ConvertTo-Json -Compress -Depth 3
+    try {
+        mcp-call-tool tool=roosync_dashboard arguments=$reportArgs
+    } catch {
+        Write-Host "⚠ Could not report to dashboard (MCP unavailable)" -ForegroundColor Yellow
+    }
+}
+
 # Log header
 Write-Host "`n=== PR Review and Merge ===" -ForegroundColor Cyan
 Write-Host "PR #$PrNumber in $Repo" -ForegroundColor Cyan
@@ -212,6 +503,13 @@ if ("$($pr.BaseRefName)" -ne 'main') {
     exit 1
 }
 
+# #6071 : la tete epinglee doit etre celle de la PR. Refus avant toute ecriture :
+# le chemin non interactif rend 3 (tete bougee), l'interactif rend 1.
+if ($HeadSha -and "$($pr.HeadSha)".ToLowerInvariant() -ne $HeadSha.ToLowerInvariant()) {
+    Write-Host "✗ HEAD: la tete de la PR est '$($pr.HeadSha)', pas la tete epinglee '$HeadSha' — refus (#6071), rien n'a ete ecrit." -ForegroundColor Red
+    if ($ReviewFile) { exit 3 } else { exit 1 }
+}
+
 # #5563 — garde côté fusion, PR empilée AU-DESSUS : la suppression de cette branche
 # fermerait chaque PR ouverte qui la prend pour base (voir Assert-NothingStackedAbove).
 # Lue ici, avant le tier-gate : le refus est visible en dry-run et sur tout tier ; elle
@@ -223,6 +521,247 @@ Write-Host "  Author: $($pr.author.login)" -ForegroundColor Gray
 Write-Host "  Changes: +$($pr.additions) -$($pr.deletions) lines" -ForegroundColor Gray
 Write-Host "  Files: $($pr.files.Count)" -ForegroundColor Gray
 Write-Host "  Mergeable: $($pr.mergeable)" -ForegroundColor Gray
+
+# === #6071 : chemin NON INTERACTIF (fusion sans clavier) ===
+# Son ordre de controles est celui de la reference du coordinateur (commentaire 1 de
+# #6071) : les fichiers d'abord, puis la tete, les checks, le label, l'issue fermee,
+# les chemins plafonnes — et SEULEMENT ensuite l'approbation et la fusion. Chaque
+# refus porte son propre code de sortie et n'ecrit rien.
+if ($ReviewFile) {
+    Write-Host "`n[Non-interactif] #6071 — fusion sans clavier (revue : $ReviewFile)" -ForegroundColor Cyan
+
+    # --- 1. usage / fichiers (code 2) ---
+    if (-not (Test-Path -LiteralPath $ReviewFile -PathType Leaf)) {
+        Write-Host "✗ USAGE: fichier de revue introuvable: '$ReviewFile' — rien n'a ete ecrit." -ForegroundColor Red
+        exit 2
+    }
+    $reviewText = ''
+    try { $reviewText = [System.IO.File]::ReadAllText($ReviewFile) } catch { $reviewText = '' }
+    if (-not $reviewText.Trim()) {
+        Write-Host "✗ USAGE: fichier de revue vide: '$ReviewFile' — rien n'a ete ecrit." -ForegroundColor Red
+        exit 2
+    }
+    if ($HeadSha -and $HeadSha -notmatch '^[0-9a-fA-F]{40}$') {
+        Write-Host "✗ USAGE: -HeadSha doit etre le SHA 40 caracteres de la tete revue — rien n'a ete ecrit." -ForegroundColor Red
+        exit 2
+    }
+    if ($Subject -and -not $Subject.Trim()) {
+        Write-Host "✗ USAGE: -Subject vide — rien n'a ete ecrit." -ForegroundColor Red
+        exit 2
+    }
+    if ($BodyFile -and -not (Test-Path -LiteralPath $BodyFile -PathType Leaf)) {
+        Write-Host "✗ USAGE: fichier de corps introuvable: '$BodyFile' — rien n'a ete ecrit." -ForegroundColor Red
+        exit 2
+    }
+    $ghAsPath = Join-Path $PSScriptRoot 'gh-as.ps1'
+    if (-not (Test-Path -LiteralPath $ghAsPath -PathType Leaf)) {
+        Write-Host "✗ USAGE: enveloppe d'identite introuvable: '$ghAsPath' — rien n'a ete ecrit." -ForegroundColor Red
+        exit 2
+    }
+
+    # --- 2. faits de fusion (un appel GraphQL) : brouillon, checks, issues fermees ---
+    $facts = Get-PrMergeFacts -Repo $Repo -Number $PrNumber
+    if (-not $facts.Ok) {
+        Write-Host "✗ CHECKS: les faits de fusion sont illisibles ($($facts.Error)) — refus (#6071 : un controle illisible est un refus), rien n'a ete ecrit." -ForegroundColor Red
+        exit 4
+    }
+    if ($facts.IsDraft) {
+        Write-Host "✗ USAGE: la PR est un brouillon — rien n'a ete ecrit." -ForegroundColor Red
+        exit 2
+    }
+    if (@($facts.Checks).Count -eq 0) {
+        Write-Host "✗ CHECKS: aucun check-run lu — une liste vide n'est pas une CI verte (#6071), rien n'a ete ecrit." -ForegroundColor Red
+        exit 4
+    }
+
+    # --- 3. tete epinglee (code 3 ; le refus lui-meme est plus haut, dans le prologue) ---
+    $expectedHead = if ($HeadSha) { $HeadSha.ToLowerInvariant() } else { "$($pr.HeadSha)".ToLowerInvariant() }
+    Write-Host "  tete epinglee : $expectedHead" -ForegroundColor Gray
+
+    # --- 4. checks (code 4) ---
+    $niProfile = Get-CiCheckProfile -Repo $Repo
+    if (-not $niProfile.Ok) {
+        Write-Host "✗ CHECKS: aucun profil CI declare pour $Repo — refus (fail-closed), rien n'a ete ecrit." -ForegroundColor Red
+        exit 4
+    }
+    # TOUS les checks de la tete comptent, sur leur dernier run. Le profil et la liste
+    # des gates ne disent que ce qui doit etre PRESENT : un check rouge qu'ils ne
+    # nomment pas (roo-state-manager-windows du sous-depot, sync) est rouge aussi.
+    $niLatest = @(Select-LatestCheckRun -Checks $facts.Checks)
+    $niChecks = @($niLatest | Where-Object { "$($_.Name)" -match $niProfile.Pattern })
+    $niMissing = Get-CiMissingRequiredChecks -Profile $niProfile -Checks $niChecks
+    if ($niMissing.Count -gt 0) {
+        Write-Host "✗ CHECKS: rollup CI incomplet — check(s) requis absent(s) :" -ForegroundColor Red
+        $niMissing | ForEach-Object { Write-Host "  - $_" -ForegroundColor Gray }
+        Write-Host "  rien n'a ete ecrit." -ForegroundColor Red
+        exit 4
+    }
+    $niGate = Get-CiRollupGate -Checks $niLatest
+    if (@($niGate.Pending).Count -gt 0 -or @($niGate.Failed).Count -gt 0) {
+        Write-Host "✗ CHECKS: CI en attente ou en echec — rien n'a ete ecrit." -ForegroundColor Red
+        $niGate.Pending | ForEach-Object { Write-Host "  - $($_.Name): $($_.Status)" -ForegroundColor Yellow }
+        $niGate.Failed | ForEach-Object { Write-Host "  - $($_.Name): $($_.Conclusion)" -ForegroundColor Red }
+        exit 4
+    }
+    $niVerdict = Get-MergeGateVerdict -Repo $Repo -Checks $facts.Checks
+    if ($niVerdict.Missing.Count -gt 0 -or $niVerdict.Failed.Count -gt 0 -or $niVerdict.Pending.Count -gt 0) {
+        Write-Host "✗ CHECKS: gate(s) requise(s) non verifiee(s) sur la tete — rien n'a ete ecrit." -ForegroundColor Red
+        $niVerdict.Missing | ForEach-Object { Write-Host "  - absent  : $_" -ForegroundColor Gray }
+        $niVerdict.Failed | ForEach-Object { Write-Host "  - rouge   : $_" -ForegroundColor Red }
+        $niVerdict.Pending | ForEach-Object { Write-Host "  - attente : $_" -ForegroundColor Yellow }
+        exit 4
+    }
+    Write-Host "  checks : $($niLatest.Count) lus, tous verts, gates verifiees" -ForegroundColor Green
+
+    # --- 5. label restreint (code 7) ---
+    $restricted = @($pr.Labels | Where-Object { "$_" -in @('critical', 'security', 'harness-change') })
+    if ($restricted.Count -gt 0) {
+        if (-not $AllowRestrictedLabel) {
+            Write-Host "✗ LABEL: label(s) restreint(s) : $($restricted -join ', ') — refus (#6071), rien n'a ete ecrit. (-AllowRestrictedLabel pour passer outre)" -ForegroundColor Red
+            exit 7
+        }
+        Write-Host "  label(s) restreint(s) tolere(s) : $($restricted -join ', ')" -ForegroundColor Yellow
+    }
+
+    # --- 6. issue fermee (code 8) ---
+    if (@($facts.ClosingIssues).Count -gt 0) {
+        if (-not $AllowClosesIssue) {
+            Write-Host "✗ CLOSES: la PR ferme l'issue(s) $($facts.ClosingIssues -join ', ') — refus (#6071), rien n'a ete ecrit. (-AllowClosesIssue pour passer outre)" -ForegroundColor Red
+            exit 8
+        }
+        Write-Host "  issue(s) fermee(s) toleree(s) : $($facts.ClosingIssues -join ', ')" -ForegroundColor Yellow
+    }
+
+    # --- 7. chemins sous plafond (code 10) ---
+    $capped = @($pr.Files | Where-Object { "$($_.path)" -match '^\.claude/(rules|configs|commands)/|^CLAUDE\.md$' } | ForEach-Object { "$($_.path)" })
+    if ($capped.Count -gt 0) {
+        if (-not $AllowCappedPath) {
+            Write-Host "✗ CAP: chemin(s) sous plafond : $($capped -join ', ') — refus (#6071), rien n'a ete ecrit. (-AllowCappedPath pour passer outre)" -ForegroundColor Red
+            exit 10
+        }
+        Write-Host "  chemin(s) sous plafond tolere(s) : $($capped -join ', ')" -ForegroundColor Yellow
+    }
+
+    # --- 8. message de squash (code 2) ---
+    $niMessage = Get-PrMergeMessage -Repo $Repo -HeadSha $expectedHead -Title "$($pr.title)" -Number $PrNumber -Subject $Subject -BodyFile $BodyFile
+    if (-not $niMessage.Ok) {
+        Write-Host "✗ USAGE: message de squash illisible ($($niMessage.Error)) — rien n'a ete ecrit." -ForegroundColor Red
+        exit 2
+    }
+    # Le trailer de lane doit etre dans les trois dernieres lignes du corps : sans lui,
+    # la trace de la lane disparait de main.
+    $niLast = @($niMessage.BodyText -split "`r?`n" | Where-Object { "$_".Trim() -ne '' } | Select-Object -Last 3)
+    if (-not (@($niLast | Where-Object { "$_" -match '^Lane: ' }))) {
+        Write-Host "✗ USAGE: pas de trailer 'Lane: ' dans les trois dernieres lignes du corps — rien n'a ete ecrit." -ForegroundColor Red
+        exit 2
+    }
+
+    # --- 9. autorite de fusion de la machine (tier-gate) ---
+    $niTier = Get-MachineTier
+    $niTrivial = Test-IsTrivialPR -PrData (@{title=$pr.title; additions=$pr.additions; deletions=$pr.deletions; files=$pr.files; number=$PrNumber})
+    if ($niTier -eq 'glm' -and -not $niTrivial) {
+        Write-Host "✗ TIER-GATE: machine $env:COMPUTERNAME (GLM-class) ne peut pas fusionner cette PR non triviale — rien n'a ete ecrit." -ForegroundColor Red
+        Write-Host "  Cette PR doit etre fusionnee par une machine Opus-class (ai-01/jsboige)." -ForegroundColor Red
+        exit 1
+    }
+
+    # --- 10. approbation (code 5) ---
+    $niAuthor = "$($pr.author.login)"
+    $niApprover = if ($Approver) { $Approver } elseif ($niAuthor -ieq 'myia-ai-01') { 'jsboige' } else { 'myia-ai-01' }
+    $niMerger = if ($MergeIdentity) { $MergeIdentity } elseif ($niAuthor -ieq 'myia-ai-01') { 'jsboige' } else { 'myia-ai-01' }
+
+    if ($DryRun) {
+        Write-Host "[DRY RUN] Would approve PR #$PrNumber as '$niApprover' (review file : $ReviewFile)" -ForegroundColor Yellow
+        Write-Host "[DRY RUN] Would re-read reviewDecision (must be APPROVED)" -ForegroundColor Yellow
+    } else {
+        $niReviewOut = @(& $ghAsPath -Account $niApprover pr review $PrNumber --repo $Repo --approve --body-file $ReviewFile 2>&1 | ForEach-Object { "$_" })
+        $niReviewExit = $LASTEXITCODE
+        if ($niReviewExit -ne 0) {
+            Write-Host "✗ APPROVAL: l'approbation n'a pas ete postee (exit $niReviewExit) — rien n'a ete fusionne." -ForegroundColor Red
+            $niReviewOut | ForEach-Object { Write-Host "  | $_" -ForegroundColor Red }
+            exit 5
+        }
+        $niDecision = Get-PrReviewDecision -Repo $Repo -Number $PrNumber
+        if (-not $niDecision.Ok -or "$($niDecision.Decision)" -ne 'APPROVED') {
+            Write-Host "✗ APPROVAL: reviewDecision relu = '$($niDecision.Decision)' (lisible : $($niDecision.Ok)) — refus (#6071), rien n'a ete fusionne." -ForegroundColor Red
+            exit 5
+        }
+        Write-Host "  approbation relue : APPROVED (par '$niApprover')" -ForegroundColor Green
+    }
+
+    # --- 11. fusion (code 9) ---
+    # La tete est relue au dernier moment : une revue peut avoir duree, un commit
+    # peut etre pousse entre-temps. --match-head-commit fait refusing meme un
+    # deplacement de tete entre cette relecture et la fusion.
+    Assert-NothingStackedAbove -HeadRef "$($pr.HeadRefName)"
+    $niHeadRead = Invoke-GhApiJson -Url "repos/$Repo/pulls/$PrNumber" -Jq '{head_sha: .head.sha}'
+    $niHeadNow = ''
+    if ($niHeadRead.Ok) {
+        try { $niHeadNow = "$((@($niHeadRead.Lines)[0] | ConvertFrom-Json).head_sha)" } catch { $niHeadNow = '' }
+    }
+    if (-not $niHeadNow) {
+        Write-Host "✗ HEAD: la tete de la PR n'a pas pu etre relue — refus (#6071), rien n'a ete fusionne." -ForegroundColor Red
+        exit 3
+    }
+    if ($niHeadNow.ToLowerInvariant() -ne $expectedHead) {
+        Write-Host "✗ HEAD: la tete est '$niHeadNow', pas la tete revue '$expectedHead' — refus (#6071), rien n'a ete fusionne." -ForegroundColor Red
+        exit 3
+    }
+
+    $niMergeArgs = @('pr', 'merge', "$PrNumber", '--repo', $Repo, '--squash', '--delete-branch',
+        '--match-head-commit', $expectedHead, '--subject', $niMessage.Subject, '--body-file', $niMessage.BodyPath)
+
+    if ($DryRun) {
+        Write-Host "[DRY RUN] Would merge PR #$PrNumber as '$niMerger' : gh pr merge --squash --delete-branch --match-head-commit $expectedHead --subject '$($niMessage.Subject)' --body-file <corps>" -ForegroundColor Yellow
+        Write-Host "`n=== VERDICT (dry-run, non interactif) ===" -ForegroundColor Yellow
+        Write-Host "  mesure : state=$($pr.state) tier=$niTier trivial=$niTrivial head=$expectedHead checks=$(@($facts.Checks).Count) labels=$(@($pr.Labels).Count) closing=$(@($facts.ClosingIssues).Count) capped=$($capped.Count)" -ForegroundColor Gray
+        Write-Host "  non effectue : approbation, fusion" -ForegroundColor Gray
+        Write-Host "  aucune ecriture (ni PR, ni depot)" -ForegroundColor Yellow
+        Write-Host "`n=== Review Complete (dry-run) ===" -ForegroundColor Green
+        exit 0
+    }
+
+    $savedEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $niMergeOut = @(& $ghAsPath -Account $niMerger @niMergeArgs 2>&1 | ForEach-Object { "$_" })
+    $niMergeExit = $LASTEXITCODE
+    $ErrorActionPreference = $savedEap
+    if ($niMergeExit -ne 0) {
+        Write-Host "✗ MERGE: gh pr merge a rendu $niMergeExit — refus (#6071), la fusion n'est pas annoncee." -ForegroundColor Red
+        $niMergeOut | ForEach-Object { Write-Host "  | $_" -ForegroundColor Red }
+        exit 9
+    }
+    # L'etat est RELU : un exit 0 ne prouve pas la fusion (#5299).
+    $niAfter = Invoke-GhApiJson -Url "repos/$Repo/pulls/$PrNumber" -Jq '{state: .state, merged: .merged}'
+    $niAfterJson = if ($niAfter.Ok) { @($niAfter.Lines) -join "`n" } else { '' }
+    $niAfterPr = $null
+    if ($niAfterJson.Trim()) { try { $niAfterPr = $niAfterJson | ConvertFrom-Json } catch { $niAfterPr = $null } }
+    if (-not ($niAfterPr -and $niAfterPr.merged)) {
+        Write-Host "✗ MERGE: l'etat relu n'est pas MERGED — la fusion n'est pas annoncee." -ForegroundColor Red
+        exit 9
+    }
+    Write-Host "✓ PR #$PrNumber fusionnee (gh exit 0, etat relu MERGED, tete $expectedHead)" -ForegroundColor Green
+    $niMergeOut | ForEach-Object { Write-Host "  | $_" -ForegroundColor Gray }
+
+    $niReport = @"
+### PR #$PrNumber Merged (non-interactif, #6071)
+
+**Title:** $($pr.title)
+**Author:** $($pr.author.login)
+**Changes:** +$($pr.additions) -$($pr.deletions)
+**Head:** $expectedHead (epingle)
+**Approver:** $niApprover (reviewDecision relu APPROVED)
+**Merge identity:** $niMerger
+**Verified:** gh pr merge exit 0, etat relu MERGED
+
+**Machine:** $env:COMPUTERNAME ($niTier-tier)
+**Date:** $(Get-Date -Format "yyyy-MM-dd HH:mm:ss")
+"@
+    Send-DashboardReport -Content $niReport
+
+    Write-Host "`n=== Review Complete ===" -ForegroundColor Green
+    exit 0
+}
 
 # === Tier-gate check (#2565) ===
 Write-Host "`n[Tier Gate] Checking merge authority..." -ForegroundColor Cyan
@@ -581,9 +1120,43 @@ if (!$DryRun) {
     # disait « PR merged », exit 0, et un [DONE] au dashboard (mesure 11/12, 5.1 et 7.7).
     # EAP=Continue le temps de cet appel : sous EAP=Stop, la 1re ligne de stderr d'un
     # natif redirige leve une erreur terminante avant la lecture de $LASTEXITCODE (#3731).
+    # #6071 : la tete est relue JUSTE AVANT la fusion — un commit pousse pendant la
+    # checklist ne doit pas etre fusionne sans avoir ete relu. La tete epinglee est
+    # passee a gh (--match-head-commit) : un deplacement entre cette relecture et la
+    # fusion est refuse par GitHub lui-meme.
+    $expectedHead = if ($HeadSha) { $HeadSha.ToLowerInvariant() } else { "$($pr.HeadSha)".ToLowerInvariant() }
+    $mergeHeadRead = Invoke-GhApiJson -Url "repos/$Repo/pulls/$PrNumber" -Jq '{head_sha: .head.sha}'
+    $mergeHeadNow = ''
+    if ($mergeHeadRead.Ok) {
+        try { $mergeHeadNow = "$((@($mergeHeadRead.Lines)[0] | ConvertFrom-Json).head_sha)" } catch { $mergeHeadNow = '' }
+    }
+    if (-not $mergeHeadNow) {
+        Write-Host "✗ HEAD: la tete de la PR n'a pas pu etre relue — rien n'a ete ecrit." -ForegroundColor Red
+        exit 1
+    }
+    if ($mergeHeadNow.ToLowerInvariant() -ne $expectedHead) {
+        Write-Host "✗ HEAD: la tete est '$mergeHeadNow', pas la tete lue au debut du run '$expectedHead' — refus (#6071), rien n'a ete ecrit." -ForegroundColor Red
+        Write-Host "  Relire la PR et repasser la revue." -ForegroundColor Yellow
+        exit 1
+    }
+
+    # #6071 : le message du squash porte le titre du changement et les trailers du
+    # dernier commit ; sans -Subject/-BodyFile il est reconstruit. Si la
+    # reconstruction echoue, le message d'aujourd'hui est conserve (rien n'est casse).
+    $mergeMessage = Get-PrMergeMessage -Repo $Repo -HeadSha "$($pr.HeadSha)" -Title "$($pr.title)" -Number $PrNumber -Subject $Subject -BodyFile $BodyFile
+    $mergeSubject = "Merge PR #$PrNumber"
+    if ($mergeMessage.Ok) {
+        $mergeSubject = $mergeMessage.Subject
+        $mergeBodyPath = $mergeMessage.BodyPath
+    } else {
+        Write-Host "  (message de squash par defaut indisponible : $($mergeMessage.Error) — message d'aujourd'hui conserve)" -ForegroundColor Yellow
+        $mergeBodyPath = [System.IO.Path]::GetTempFileName()
+        [System.IO.File]::WriteAllText($mergeBodyPath, "Automated merge by coordinator after review approval.", (New-Object System.Text.UTF8Encoding($false)))
+    }
+
     $savedEap = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    $mergeOutput = @(gh pr merge $PrNumber --repo $Repo --squash --delete-branch --subject "Merge PR #$PrNumber" --body "Automated merge by coordinator after review approval." 2>&1 | ForEach-Object { "$_" })
+    $mergeOutput = @(gh pr merge $PrNumber --repo $Repo --squash --delete-branch --match-head-commit $expectedHead --subject $mergeSubject --body-file $mergeBodyPath 2>&1 | ForEach-Object { "$_" })
     $mergeExit = $LASTEXITCODE
     $ErrorActionPreference = $savedEap
 
@@ -652,14 +1225,10 @@ if (!$DryRun) {
     # #5870: le workspace est nommé EXPLICITEMENT — sans lui, l'écriture part
     # sur le défaut du serveur MCP, qui peut être le dossier du paquet serveur
     # (`roo-state-manager`), clé qui n'est le dashboard d'aucun workspace.
-    $workspaceName = Split-Path -Leaf (Resolve-Path "$PSScriptRoot\..\..").Path
-    $reportArgsObj = [ordered]@{ action = 'append'; type = 'workspace'; workspace = $workspaceName; tags = @('DONE', 'pr-merge'); content = $dashboardMessage }
-    $reportArgs = $reportArgsObj | ConvertTo-Json -Compress -Depth 3
-    try {
-        mcp-call-tool tool=roosync_dashboard arguments=$reportArgs
-    } catch {
-        Write-Host "⚠ Could not report to dashboard (MCP unavailable)" -ForegroundColor Yellow
-    }
+    # #5870 : le workspace est nomme EXPLICITEMENT (Send-DashboardReport) — sans lui,
+    # l'ecriture part sur le defaut du serveur MCP, qui peut etre le dossier du paquet
+    # serveur (`roo-state-manager`), cle qui n'est le dashboard d'aucun workspace.
+    Send-DashboardReport -Content $dashboardMessage
 } else {
     Write-Host "[DRY RUN] Would merge PR now" -ForegroundColor Yellow
 }

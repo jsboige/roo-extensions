@@ -470,6 +470,50 @@ function Get-CiMissingRequiredChecks {
     return @($required | Where-Object { $present -notcontains "$_" })
 }
 
+function Select-LatestCheckRun {
+    <#
+    .SYNOPSIS
+        Un run par check : le PLUS RÉCENT de chaque (workflow, nom) d'un rollup.
+    .OUTPUTS
+        object[] — les runs gardés, dans un ordre quelconque.
+    #>
+    param([Parameter(Mandatory)][AllowEmptyCollection()]$Checks)
+
+    # Un run par check suite, pas un par nom (revue 6433551996) : ne garder que le
+    # plus récent par Name — id croissant, sinon started_at, sinon dernière entrée.
+    # #6071 : la cle est (workflow, nom) quand le workflow est connu. Un check
+    # relance par une version plus recente de lui-meme laisse DEUX lignes de meme
+    # nom dans le rollup : celle a lire est la DERNIERE. Deux jobs homonymes de deux
+    # workflows differents ne sont pas le meme check : les deux sont lus.
+    $latestByName = @{}
+    foreach ($c in @($Checks)) {
+        $wfProp = $c.PSObject.Properties['WorkflowName']
+        $wfName = if ($wfProp -and $null -ne $wfProp.Value -and "$($wfProp.Value)" -ne '') { "$($wfProp.Value)" } else { '' }
+        $n = if ($wfName) { "$wfName|$($c.Name)" } else { "$($c.Name)" }
+        if (-not $latestByName.ContainsKey($n)) { $latestByName[$n] = $c; continue }
+        $p = $latestByName[$n]
+        # $pRunId : PAS $pId — PowerShell est insensible à la casse, `$pId` est le
+        # PID automatique en lecture seule (SessionStateUnauthorizedAccessException).
+        $cIdProp = $c.PSObject.Properties['Id']; $pIdProp = $p.PSObject.Properties['Id']
+        $cRunId = if ($cIdProp -and $null -ne $cIdProp.Value -and "$($cIdProp.Value)" -ne '') { [int64]$cIdProp.Value } else { $null }
+        $pRunId = if ($pIdProp -and $null -ne $pIdProp.Value -and "$($pIdProp.Value)" -ne '') { [int64]$pIdProp.Value } else { $null }
+        if ($null -ne $cRunId -and $null -ne $pRunId) {
+            if ($cRunId -gt $pRunId) { $latestByName[$n] = $c }
+            continue
+        }
+        $cTsProp = $c.PSObject.Properties['StartedAt']; $pTsProp = $p.PSObject.Properties['StartedAt']
+        $cTs = $null; $pTs = $null
+        if ($cTsProp -and $cTsProp.Value) { try { $cTs = [DateTimeOffset]::Parse("$($cTsProp.Value)", [Globalization.CultureInfo]::InvariantCulture) } catch { $cTs = $null } }
+        if ($pTsProp -and $pTsProp.Value) { try { $pTs = [DateTimeOffset]::Parse("$($pTsProp.Value)", [Globalization.CultureInfo]::InvariantCulture) } catch { $pTs = $null } }
+        if ($null -ne $cTs -and $null -ne $pTs) {
+            if ($cTs -gt $pTs) { $latestByName[$n] = $c }
+            continue
+        }
+        $latestByName[$n] = $c
+    }
+    return @($latestByName.Values)
+}
+
 function Get-MergeGateVerdict {
     <#
     .SYNOPSIS
@@ -538,33 +582,7 @@ function Get-MergeGateVerdict {
     }
     if ($gates.Count -eq 0) { return @{ Declared = $false; Missing = @(); Pending = @(); Failed = @() } }
 
-    # Un run par check suite, pas un par nom (revue 6433551996) : ne garder que le
-    # plus récent par Name — id croissant, sinon started_at, sinon dernière entrée.
-    $latestByName = @{}
-    foreach ($c in @($Checks)) {
-        $n = "$($c.Name)"
-        if (-not $latestByName.ContainsKey($n)) { $latestByName[$n] = $c; continue }
-        $p = $latestByName[$n]
-        # $pRunId : PAS $pId — PowerShell est insensible à la casse, `$pId` est le
-        # PID automatique en lecture seule (SessionStateUnauthorizedAccessException).
-        $cIdProp = $c.PSObject.Properties['Id']; $pIdProp = $p.PSObject.Properties['Id']
-        $cRunId = if ($cIdProp -and $null -ne $cIdProp.Value -and "$($cIdProp.Value)" -ne '') { [int64]$cIdProp.Value } else { $null }
-        $pRunId = if ($pIdProp -and $null -ne $pIdProp.Value -and "$($pIdProp.Value)" -ne '') { [int64]$pIdProp.Value } else { $null }
-        if ($null -ne $cRunId -and $null -ne $pRunId) {
-            if ($cRunId -gt $pRunId) { $latestByName[$n] = $c }
-            continue
-        }
-        $cTsProp = $c.PSObject.Properties['StartedAt']; $pTsProp = $p.PSObject.Properties['StartedAt']
-        $cTs = $null; $pTs = $null
-        if ($cTsProp -and $cTsProp.Value) { try { $cTs = [DateTimeOffset]::Parse("$($cTsProp.Value)", [Globalization.CultureInfo]::InvariantCulture) } catch { $cTs = $null } }
-        if ($pTsProp -and $pTsProp.Value) { try { $pTs = [DateTimeOffset]::Parse("$($pTsProp.Value)", [Globalization.CultureInfo]::InvariantCulture) } catch { $pTs = $null } }
-        if ($null -ne $cTs -and $null -ne $pTs) {
-            if ($cTs -gt $pTs) { $latestByName[$n] = $c }
-            continue
-        }
-        $latestByName[$n] = $c
-    }
-    $latestRuns = @($latestByName.Values)
+    $latestRuns = @(Select-LatestCheckRun -Checks $Checks)
 
     # $pendingStatuses : même source que Get-CiRollupGate (déclarée au-dessus).
     $missing = @(); $pending = @(); $failed = @()
