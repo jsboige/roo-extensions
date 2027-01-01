@@ -1317,7 +1317,7 @@ Describe 'start-claude-worker.ps1 — #5708 time limit during model execution (b
             'Get-Sha8', 'Get-PhantomRefusalNote', 'Get-TaggedRefusals',
             'Get-SubmoduleLocalWork', 'Save-SubmoduleCommittedTip',
             'Test-WorktreeHasChanges', 'Save-UnfinishedWork', 'Find-ExistingWorktree',
-            'Mark-TaskAsComplete'
+            'Mark-TaskAsComplete', 'Get-ScratchLossNote'
         )
 
         $script:Sandbox5708 = Join-Path ([System.IO.Path]::GetTempPath()) "w5708-$([guid]::NewGuid().Guid.Substring(0,8))"
