@@ -81,8 +81,11 @@ node scripts/pg/probe-frozen-session-ends.mjs --transcripts --task <task_id>   #
   (`COUNT(*)` de `messages` pour la tâche) contre les rangées que la transcription rend par la
   paire du heal — `ClaudeStorageDetector.streamSessionChunks` + `mapConversationSliceToRows` du
   build RSM **servi** (même convention d'identifiant que `heal-frozen-claude-sessions.mjs`). Pas
-  d'équivalent SQL : `conversations.msg_count` est `skeleton.metadata.messageCount`, pas un compte
-  de rangées (mesuré 22/12 : 2 338 contre 32 705 rangées).
+  d'équivalent SQL exact : `conversations.msg_count` est `GREATEST(skeleton.metadata.messageCount,
+  max(seq) + 1)` depuis rx#6061 (avant, le seul compte du squelette — 2 338 contre 32 705 rangées,
+  mesuré 22/12 ; le stock est relevé par `heal-frozen-claude-sessions.mjs --apply`, qui liste les
+  en-têtes sous-annoncés) ; un `max(seq) + 1` tient pour un compte tant que les `seq` sont contigus,
+  `COUNT(*)` reste la mesure.
 - **Siège local seulement** : les transcriptions vivent sur le siège. Un `--machine` d'un autre
   siège ou un `--harness` autre que `claude` → « non mesurées » avec la raison
   (`transcripts.measured = false` dans le JSON). La comparaison ne change jamais le code de sortie
