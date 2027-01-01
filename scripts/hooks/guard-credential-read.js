@@ -4131,7 +4131,9 @@ function psStatementDiscards(text, from, stream) {
   // Length -Sum` affiche 6) : la valeur n'atteint pas la sortie.
   // `Select-Object`, `Where-Object`, `Sort-Object` la PROPAGENT (mesure :
   // `Select-Object -First 1` affiche la valeur) : ils ne la reduisent pas.
-  if (PS_REDUCING_CARRIERS.has(last)) return true;
+  // Comme `Out-Null`, il ne prend que la sortie standard : `| Write-Warning |
+  // Measure-Object` a deja affiche la valeur.
+  if (PS_REDUCING_CARRIERS.has(last)) return emitted === 1;
   // `Out-Null` ne prend que la sortie standard du pipeline.
   if (last === "out-null") return emitted === 1;
   const tail = /(?:\d+|\*)?>+\s*\$null(?:\s+(?:\d+|\*)?>+\s*\$null)*\s*$/i.exec(seg);

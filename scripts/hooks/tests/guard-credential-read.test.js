@@ -10103,6 +10103,8 @@ const R1_DENY = [
   ["Write-Host dans le bloc, redirection", "gh auth token | ForEach-Object { Write-Host $_ } > $null"],
   ["Console::WriteLine dans le bloc", "gh auth token | % { [Console]::WriteLine($_) } > $null"],
   ["Write-Host puis Measure-Object", "gh auth token | ForEach-Object { Write-Host $_ } | Measure-Object"],
+  ["Write-Warning puis Measure-Object", "gh auth token | Write-Warning | Measure-Object"],
+  ["Write-Error puis Measure-Object", "gh auth token | Write-Error | Measure-Object"],
   ["Set-Content puis Measure-Object", "gh auth token | ForEach-Object { Set-Content o.txt $_ } | Measure-Object"],
   ["Write-Host puis Out-Null", "gh auth token | ForEach-Object { Write-Host $_ } | Out-Null"],
   ["Out-Host dans le bloc", "gh auth token | ForEach-Object { Out-Host $_ } > $null"],
