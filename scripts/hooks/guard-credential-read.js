@@ -1112,6 +1112,20 @@ const TOKEN_SPLIT_PS_RE = /[\s|;&<>()"'`,]+/;
 const PARAM_COLON_RE = /^-([A-Za-z][A-Za-z0-9-]*):/;
 const NON_PATH_PARAM_RE = /^(pattern|exclude)$/i;
 
+// Volet `pattern-glob` (#5912, mesure myia-web1 du 31/12) : la valeur d'un
+// MOTIF n'est pas un operande de chemin. Le parametre `-Pattern`
+// (Select-String) et l'operande de droite des operateurs `-match` /
+// `-replace` portent une expression reguliere, pas un nom de fichier.
+// Sous PowerShell, le decoupage en jetons coupe une chaine citee a ses `<`
+// et `>` (separateurs de redirection) : le motif `<title>.*</title>` devient
+// `title`, `.*`, `/title` -- et le fragment `.*` est un joker qui atteint
+// `.env` (mesure web1 : `Select-String -Path '…\appcmd.exe' -Pattern
+// '<title>.*</title>'` etait refuse a tort). Le texte d'un motif est retire
+// du segment AVANT le decoupage : cf. psWithoutPatternValues.
+const PS_PATTERN_PARAM_RE = /(?:^|[\s|;&(<{])-(pattern)(?![A-Za-z0-9-])/gi;
+const PS_PATTERN_OP_RE =
+  /(?:^|[\s|;&(<{])-(?:notmatch|imatch|cmatch|ireplace|creplace|match|replace)(?![A-Za-z0-9-])/gi;
+
 // `*>` : sous PowerShell, le `*` est le SPECIFICATEUR du flux redirige (tous les
 // flux), pas un operande. Sous bash, `*>` n'est PAS un operateur : le lexer
 // donne le mot `*` — un joker qui atteint `credentials.json` — puis la
@@ -3952,7 +3966,7 @@ function psInAssignment(occ) {
 // (PS_STATEMENT_MAX) : au-dela, l'instruction est lue comme ne finissant pas
 // par Out-Null -- fail-closed.
 const PS_STATEMENT_MAX = 4096;
-function psPipelineEndsWithNull(text, from) {
+function psStatementFrom(text, from) {
   const limit = Math.min(text.length, from + PS_STATEMENT_MAX);
   let end = limit;
   for (let i = from; i < limit; i += 1) {
@@ -3964,7 +3978,123 @@ function psPipelineEndsWithNull(text, from) {
       if (k < from || text[k] !== "|") { end = i; break; }
     }
   }
-  return /\|[^|]*\bout-null\b/i.test(text.slice(from, end));
+  return text.slice(from, end);
+}
+
+// ===== Mise a l'ecart (revue ai-01 du 01/01, point 4 ; #5912) ================
+// Une lecture ne s'affiche pas quand l'instruction JETTE sa valeur : le
+// pipeline se termine par `Out-Null`, ou une redirection du flux vers `$null`
+// (`> $null`, `1> $null`, `*> $null`). Mesure du 01/01 (PowerShell 5.1 et 7) :
+//   -- un puits a EFFET qui precede la mise a l'ecart a deja ecrit :
+//      `| Out-File o.txt | Out-Null`, `| Tee-Object o.txt > $null` laissent la
+//      valeur dans le fichier ; apres la redirection, un etage ne recoit plus
+//      rien (`> $null | Out-File o.txt` : fichier vide) ;
+//   -- `Out-Null` ne jette que s'il est la COMMANDE du dernier etage :
+//      `| ForEach-Object { Out-Null; $_ }` rend la valeur ;
+//   -- `Out-Host` et `Out-Default` ecrivent dans la console de l'hote, `Write-
+//      Host` dans le flux d'INFORMATION (6) : `> $null` ne les arrete pas,
+//      `*> $null` et `6> $null` si ;
+//   -- `2> $null` ne jette que l'erreur : la sortie standard s'affiche.
+// En FIN d'instruction seulement : la redirection porte sur toute l'instruction
+// (mesure), mais une redirection suivie d'un tube n'est pas lue comme une mise
+// a l'ecart -- refus, comme avant.
+// Puits dont l'effet est un fichier, une impression : la mise a l'ecart ne
+// defait rien.
+const PS_FILE_SINKS = new Set([
+  "out-file", "out-printer", "set-content", "add-content", "export-csv", "tee-object",
+]);
+// Puits qui ecrivent dans la console de l'HOTE : aucune redirection ne les
+// arrete (mesure du 01/01).
+const PS_HOST_SINKS = new Set(["out-host", "out-default"]);
+// Les porteuses qui REDUISENT la valeur a un compte : la valeur n'atteint pas
+// la sortie (mesure 01/01, c74-measure-ps.ps1).
+const PS_REDUCING_CARRIERS = new Set(["measure-object"]);
+// Puits qui n'ont d'autre effet que d'emettre sur UN flux numerote.
+const PS_SINK_STREAMS = new Map([
+  ["write-host", 6], ["write-information", 6], ["write-error", 2], ["write-warning", 3],
+  ["write-verbose", 4], ["write-debug", 5],
+]);
+
+// Etages d'un segment de pipeline au niveau superieur (`|` hors chaine,
+// parentheses et accolades).
+function psTopStages(seg) {
+  const out = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < seg.length; i += 1) {
+    const c = seg[i];
+    if (c === "'" || c === '"') {
+      let j = i + 1;
+      while (j < seg.length) {
+        if (c === '"' && seg[j] === "`") { j += 2; continue; }
+        if (seg[j] === c) {
+          if (c === "'" && seg[j + 1] === "'") { j += 2; continue; }
+          break;
+        }
+        j += 1;
+      }
+      i = j;
+      continue;
+    }
+    if (c === "(" || c === "{") depth += 1;
+    else if (c === ")" || c === "}") { if (depth > 0) depth -= 1; }
+    else if (c === "|" && depth === 0) { out.push(seg.slice(start, i)); start = i + 1; }
+  }
+  out.push(seg.slice(start));
+  return out;
+}
+
+// Le programme d'un etage (nom de base, minuscules) ; chaine s'il n'a pas de mot.
+function psStageHead(stage) {
+  const m = /^\s*([^\s|;&(){}]+)/.exec(stage);
+  return m === null ? "" : m[1].toLowerCase().replace(/^.*[\\/]/, "");
+}
+
+// L'instruction qui commence a `from` jette-t-elle la sortie du flux `stream`
+// (1 par defaut) ? Fail-closed : un etage inconnu entre la lecture et la fin,
+// un puits a effet, une redirection d'un autre flux : non.
+function psStatementDiscards(text, from, stream) {
+  const want = stream === undefined ? 1 : stream;
+  const seg = psStatementFrom(text, from);
+  const stages = psTopStages(seg);
+  let last = "";
+  let emitted = want;     // flux du dernier puits numerote de l'instruction
+  for (let i = 0; i < stages.length; i += 1) {
+    const head = psStageHead(stages[i]);
+    if (!head) continue;
+    if (PS_FILE_SINKS.has(head) || PS_HOST_SINKS.has(head)) return false;
+    if (PS_SINK_STREAMS.has(head)) emitted = PS_SINK_STREAMS.get(head);
+    last = head;
+  }
+  // Un `Measure-Object` ne rend qu'un COMPTE (mesure 01/01 :
+  // `(… | Measure-Object -Line).Lines` affiche 2, pas la valeur ; `-Property
+  // Length -Sum` affiche 6) : la valeur n'atteint pas la sortie.
+  // `Select-Object`, `Where-Object`, `Sort-Object` la PROPAGENT (mesure :
+  // `Select-Object -First 1` affiche la valeur) : ils ne la reduisent pas.
+  if (PS_REDUCING_CARRIERS.has(last)) return true;
+  // `Out-Null` ne prend que la sortie standard du pipeline.
+  if (last === "out-null") return emitted === 1;
+  const tail = /(?:\d+|\*)?>+\s*\$null(?:\s+(?:\d+|\*)?>+\s*\$null)*\s*$/i.exec(seg);
+  if (tail === null) return false;
+  if (tail.index > 0 && !/[\s)\]'"]/.test(seg.charAt(tail.index - 1))) return false;
+  const ops = tail[0].match(/(?:\d+|\*)?>/g) || [];
+  for (let i = 0; i < ops.length; i += 1) {
+    const fd = ops[i].slice(0, -1);
+    if (fd === "" && emitted === 1) return true;
+    if (fd === "*" || fd === String(emitted)) return true;
+  }
+  return false;
+}
+
+function psPipelineEndsWithNull(text, from) {
+  return psStatementDiscards(text, from, 1);
+}
+
+// Un puits d'affichage : sa sortie est jetee seulement par une mise a l'ecart
+// de SON flux (`psStatementDiscards` lit le puits comme premier etage).
+function psSinkDiscards(text, from, cmdName) {
+  const stream = PS_SINK_STREAMS.get(cmdName);
+  return psStatementDiscards(text, from, stream === undefined ? 1 : stream);
 }
 
 // Queue d'une lecture : ou finit l'EXPRESSION lue, et quel membre la suit
@@ -4242,7 +4372,7 @@ function psEnvIsDisplayed(text, index, items) {
       if (!keeps) return false;
       if (occ.cmd === null) return !psPipelineEndsWithNull(text, occ.host.end);
       const castCmd = String(occ.cmd.value || "").toLowerCase().replace(/^.*[\\/]/, "");
-      if (PS_DISPLAY_SINKS.has(castCmd)) return true;
+      if (PS_DISPLAY_SINKS.has(castCmd)) return !psSinkDiscards(text, occ.cmd.start, castCmd);
       if (PS_PIPELINE_CARRIERS.has(castCmd)) return !psPipelineEndsWithNull(text, occ.host.end);
       return false;
     }
@@ -4285,10 +4415,11 @@ function psEnvIsDisplayed(text, index, items) {
       const cmdName = String(occ.cmd.value || "").toLowerCase().replace(/^.*[\\/]/, "");
       if (PS_CONDITION_WORDS.has(cmdName)) return false;
     }
-    // Tete de pipeline : la valeur part vers la console.
+    // Tete de pipeline : la valeur part vers la console, sauf si l'instruction
+    // la jette (`| Out-Null`, `> $null`, `*> $null` -- psStatementDiscards).
     if (occ.cmd === null) return !psPipelineEndsWithNull(text, occ.host.end);
     const cmdName = String(occ.cmd.value || "").toLowerCase().replace(/^.*[\\/]/, "");
-    if (PS_DISPLAY_SINKS.has(cmdName)) return true;
+    if (PS_DISPLAY_SINKS.has(cmdName)) return !psSinkDiscards(text, occ.cmd.start, cmdName);
     if (PS_PIPELINE_CARRIERS.has(cmdName)) return !psPipelineEndsWithNull(text, occ.host.end);
     // Un litteral de type en tete (`[pscustomobject]@{…}`) s'affiche.
     if (/^\[[^\]]*\]@?$/.test(cmdName)) return true;
@@ -4407,11 +4538,39 @@ function psGhTokenReads(text) {
     const lead = /^[ \t]*/.exec(m[0].slice(m[1].length))[0].length;
     const start = m.index + m[1].length + lead;
     let end = psSegmentEnd(text, re.lastIndex);
-    if (/[0-9]/.test(text[end - 1] || "") && /[ \t]/.test(text[end - 2] || "")) end -= 1;
+    // Le descripteur `*` (tous les flux, `*> $null`) est traite comme un
+    // chiffre : il reste dans le texte projete, ou la mise a l'ecart le lit.
+    if (/[0-9*]/.test(text[end - 1] || "") && /[ \t]/.test(text[end - 2] || "")) end -= 1;
     while (end > re.lastIndex && /[ \t]/.test(text[end - 1])) end -= 1;
     const args = text.slice(re.lastIndex, end).split(/[ \t]+/).filter(Boolean).map((w) => w.toLowerCase());
     if (args.some((w, i) => GH_HELP_WORDS.has(w) && !(w === "-h" && i + 1 < args.length && !/^--?[a-z]/.test(args[i + 1])))) continue;
-    if (m[2].toLowerCase() === "status" && !GH_TOKEN_STATUS_FLAGS.test(text.slice(re.lastIndex, end))) continue;
+    if (m[2].toLowerCase() === "status" && !ghStatusShowsToken(args)) continue;
+    // Un mot ecrit dans une chaine n'est pas une lecture.
+    if (!psInCode(text, spans, start)) continue;
+    out.push({ start: start, end: end });
+    re.lastIndex = end;
+  }
+  return out;
+}
+
+// #5912 (volet `git credential`) : les lectures de credential git sous
+// PowerShell (`git credential fill`, `gh auth git-credential get`,
+// `git credential-store get`) -- meme portee que psGhTokenReads : du
+// programme a la fin du segment de commande.
+function psGitCredentialReads(text) {
+  const out = [];
+  const spans = psStringSpans(text);
+  const re = /(^|[;|&({=\r\n])[ \t]*(?:"[^"\r\n]*[\\/])?(?:[^\s|;&(){}"'`]*[\\/])?(?:git|gh)(?:\.exe)?"?[ \t]+(?:credential[ \t]+(?:fill|get)\b|credential-(?:store|cache)[ \t]+(?:-{0,2}get)\b|auth[ \t]+git-credential[ \t]+(?:get|fill)\b)/ig;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const lead = /^[ \t]*/.exec(m[0].slice(m[1].length))[0].length;
+    const start = m.index + m[1].length + lead;
+    let end = psSegmentEnd(text, re.lastIndex);
+    if (/[0-9*]/.test(text[end - 1] || "") && /[ \t]/.test(text[end - 2] || "")) end -= 1;
+    while (end > re.lastIndex && /[ \t]/.test(text[end - 1])) end -= 1;
+    const args = text.slice(re.lastIndex, end).split(/[ \t]+/).filter(Boolean).map((w) => w.toLowerCase());
+    // `--help` demande l'aide : aucun mot de passe ne sort.
+    if (args.indexOf("--help") !== -1) continue;
     // Un mot ecrit dans une chaine n'est pas une lecture.
     if (!psInCode(text, spans, start)) continue;
     out.push({ start: start, end: end });
@@ -4475,6 +4634,15 @@ function scanPsEnvText(source) {
     if (!asRead.hit) return asRead;
     const without = scanPsEnvText(psProjectGhToken(text, ghReads, "$null"));
     return without.hit ? without : { hit: envHit("gh-token"), doubtful: false };
+  }
+  // #5912 (volet `git credential`) : meme projection pour une lecture de
+  // credential git : la ligne `password=` sort comme le jeton de gh.
+  const credReads = psGitCredentialReads(text);
+  if (credReads.length) {
+    const asRead = scanPsEnvText(psProjectGhToken(text, credReads, "$env:GIT_CREDENTIAL_PASSWORD"));
+    if (!asRead.hit) return asRead;
+    const without = scanPsEnvText(psProjectGhToken(text, credReads, "$null"));
+    return without.hit ? without : { hit: envHit("git-credential"), doubtful: false };
   }
   let m;
   // Les mots du texte, lus UNE fois : l'affichage d'une occurrence s'y lit.
@@ -5747,6 +5915,33 @@ function bashNestedIsNamedRead(body) {
 const GH_TOKEN_READ_RE = /\bgh(?:"|\b)(?:\.exe)?"?[ \t]+(?:-{1,2}[A-Za-z][\w-]*(?:[ \t]+[^\s|;&<>()$`]+)?[ \t]+)*auth[ \t]+(?:token\b|status\b)/i;
 const GH_TOKEN_STATUS_FLAGS = /(?:^|[ \t])(?:--show-token|-t)(?=$|[ \t])/i;
 
+// #5912 (revue ai-01 du 01/01, point 1) : l'option `--show-token` s'ecrit de
+// quatre facons, et les trois autres AFFICHENT le jeton :
+//   `--show-token`  ·  `--show-token=true`  ·  `-t`  ·  `-t=true`
+// et les options courtes se GROUPENT (`-at`, `-ta` : `-a` est `--active`).
+// `gh auth status -ht` n'affiche RIEN : `-h` prend une valeur (l'hote), donc
+// le `t` qui suit est l'hote, pas le jeton. Un groupe est donc lu lettre par
+// lettre, et s'arrete au `h` (sa valeur) comme au `=` (la suite).
+function ghStatusShowsToken(words) {
+  const list = (words || []).map((w) => String(w == null ? "" : w).toLowerCase());
+  if (GH_TOKEN_STATUS_FLAGS.test(list.join(" "))) return true;
+  for (const w of list) {
+    if (!w) continue;
+    if (w.slice(0, 2) === "--") {
+      if (w === "--show-token" || w.slice(0, 13) === "--show-token=") return true;
+      continue;
+    }
+    if (w.charAt(0) !== "-") continue;
+    const cluster = w.slice(1);
+    for (let i = 0; i < cluster.length; i += 1) {
+      const c = cluster.charAt(i);
+      if (c === "=" || c === "h") break; // la valeur suit : hote, pas jeton
+      if (c === "t") return true;
+    }
+  }
+  return false;
+}
+
 // Valeur d'un mot sans sa paire de guillemets : `"gh"`, `"C:\…\gh.exe"` sont
 // le programme gh ; le mot de bashWords garde ses guillemets.
 function wordCore(value) {
@@ -5793,7 +5988,7 @@ function ghAuthRead(words) {
   for (let k = j + 2; k < words.length; k += 1) rest.push(w(k));
   if (rest.some((x, i) => ghIsHelpWord(rest, i))) return "help";
   if (what === "token") return "token";
-  return GH_TOKEN_STATUS_FLAGS.test(rest.join(" ")) ? "status" : null;
+  return ghStatusShowsToken(rest) ? "status" : null;
 }
 
 // Les mots qui suivent `gh` (etage, mot t) : une lecture du jeton ?
@@ -5863,6 +6058,55 @@ function bashNestedGhReadReaches(body) {
       if (next) continue;
       return true;
     }
+  }
+  return false;
+}
+
+// Les valeurs d'un etage, pour la lecture d'un credential git : programme et
+// sous-commandes ramenes a leur nom (`"C:\…\git.exe"` -> `git`).
+function credentialVals(items) {
+  return items.map((it) => dockerBaseName(wordCore(String(it.w.value))));
+}
+
+// #5912 (volet `git credential`) : les deux memes predicats, pour la lecture
+// d'un credential git dans un corps de substitution CITE (`"$(git credential
+// fill)"`, `` X=`git credential fill` ``) : corps sans operateur ni redirection
+// de la sortie standard ; corps dont la lecture arrive quand meme a la sortie.
+function bashNestedIsCredentialRead(body) {
+  const clean = bashWithoutFd2Redirs(body);
+  if (/[|;&<>()`]/.test(clean)) return false;
+  const vals = clean.trim().split(/[ \t]+/).filter(Boolean).map((w) => dockerBaseName(wordCore(w)));
+  if (!/^(?:[^ \t|;&<>()`]*[\\/])?"?(?:git|gh)"?$/i.test(clean.trim().split(/[ \t]+/)[0] || "")) return false;
+  if (vals.indexOf("--help") !== -1) return false;
+  return gitCredentialReadIndex(vals) !== -1;
+}
+function bashNestedCredentialReadReaches(body) {
+  const bw = bashWords(body, null);
+  const bs = dockerStages(body, bw);
+  for (let s = 0; s < bs.length; s += 1) {
+    const items = bs[s].words;
+    const vals = credentialVals(items);
+    const t = gitCredentialReadIndex(vals);
+    if (t < 0 || vals.indexOf("--help") !== -1) continue;
+    if (bashCommandWord(bw, items[t].idx) !== true) continue;
+    const next = s + 1 < bs.length && bs[s + 1].words.length ? bs[s + 1].words[0].w : null;
+    const gap = next ? body.slice(items[items.length - 1].w.end, next.start).replace(DOCKER_GAP_REDIR_RE, "").replace(/\s+/g, "") : "";
+    if (gap.indexOf("||") !== -1) return true;
+    if (gap.indexOf("|") !== -1) continue;
+    if (next) continue;
+    return true;
+  }
+  return false;
+}
+function credentialBodyLeak(body) {
+  const words = bashWords(body, null);
+  const stages = dockerStages(body, words);
+  for (let s = 0; s < stages.length; s += 1) {
+    const items = stages[s].words;
+    const vals = credentialVals(items);
+    const t = gitCredentialReadIndex(vals);
+    if (t < 0 || vals.indexOf("--help") !== -1) continue;
+    if (bashCommandWord(words, items[t].idx) && ghReadStageLeak(body, words, stages, s)) return true;
   }
   return false;
 }
@@ -6193,6 +6437,47 @@ function bashRedirectCommand(words, h) {
     if (words[i].cmdPos) return i;
   }
   return -1;
+}
+
+// #5912 (revue ai-01 du 01/01, point 4) : le programme qui consomme la sortie
+// d'une SUBSTITUTION DE PROCESSUS (`< <(cmd)`, `<(cmd)`) : l'index du mot qui
+// est en position de commande avant le `<`, -1 si le mot n'est pas dans une
+// telle substitution.
+function bashProcSubConsumer(text, words, wordIdx) {
+  const start = words[wordIdx].start;
+  const head = text.slice(0, start);
+  const m = /<[ \t]*\($/.exec(head);
+  if (m === null) return -1;
+  let consumer = -1;
+  for (let i = 0; i < words.length; i += 1) {
+    if (words[i].start >= m.index) break;
+    if (words[i].cmdPos) consumer = i;
+  }
+  return consumer;
+}
+
+// #5912 (revue ai-01 du 01/01, point 4) : la sortie d'une substitution de
+// processus est l'ENTREE standard du programme qui la consomme. Son role se
+// lit avec les regles du TUYAU (bashPipeStageUse) -- la meme valeur, les memes
+// regles : `consume` (ouverture de session `docker login --password-stdin`,
+// empreinte, compte : la valeur ne ressort pas) la laisse passer ; `read` /
+// `mapfile` la range dans leurs variables (elles sont suivies) ; tout autre
+// programme peut la montrer, l'ecrire ou l'envoyer (`cat`, `cp`, `curl -T`,
+// `nc`, un interprete, `xargs echo`) : le jugement ordinaire reste. Une
+// enveloppe (`sudo`, `env`) : on ne sait pas ce qu'elle lance -- refus.
+// Rend { displayed: false, names, at }, ou null (refus ordinaire).
+function bashProcSubKeeps(text, words, stages, wordIdx) {
+  const consumer = bashProcSubConsumer(text, words, wordIdx);
+  if (consumer < 0) return null;
+  let h = consumer;
+  while (h + 1 < words.length && words[h + 1].start < words[wordIdx].start) h += 1;
+  const names = bashStoreNames(words, consumer, h);
+  if (names.length) return { displayed: false, names: names, at: words[consumer].start };
+  const s = envStageOfWord(stages, consumer);
+  if (s >= 0 && bashPipeStageUse(text, words, stages[s]) === "consume") {
+    return { displayed: false, names: [], at: words[wordIdx].start };
+  }
+  return null;
 }
 
 // Variable d'une boucle `for K in $(…)` : chaque mot du corps de la
@@ -6951,6 +7236,177 @@ function maskNonShellHeredocs(text, keepExpansions, masked) {
   return chars.join("");
 }
 
+// --- #5912 (volet `git credential`, revue ai-01 du 01/01) ------------------
+// `git credential fill` / `git credential get` / `gh auth git-credential get`
+// ecrivent la ligne `password=<secret>` sur la sortie standard : c'est une
+// lecture de secret nommee, comme `gh auth token`. La valeur est refusee
+// quand elle SORT -- vers l'ecran, vers un fichier que rien ne masque, vers
+// un tuyau qui la laisse passer. Elle passe quand elle est jetee, rangee,
+// reduite a un compte ou a une empreinte, ou MASQUEE (remplacee par `****`,
+// un prefixe, une longueur) avant d'atteindre l'ecran.
+
+// L'index, dans l'etage, de la commande qui LIT un credential git.
+// `vals` : les valeurs de l'etage, en minuscules. Elles sont calculees UNE
+// fois par etage : le calcul repete pour chaque mot etait quadratique (un
+// etage de 4 000 options : 16 millions de minuscules, ~4 s sur le siege).
+function gitCredentialReadIndex(vals) {
+  // La lecture est cherchee dans TOUT l'etage : `gh auth git-credential get`
+  // commence par `gh`, que la branche gh laisse passer (ce n'est pas une
+  // lecture de jeton).
+  for (let j = 0; j < vals.length; j += 1) {
+    if (vals[j] === "git" && vals[j + 1] === "credential" &&
+        (vals[j + 2] === "fill" || vals[j + 2] === "get")) return j;
+    if (vals[j] === "gh" && vals[j + 1] === "auth" && vals[j + 2] === "git-credential" &&
+        (vals[j + 3] === "get" || vals[j + 3] === "fill")) return j;
+    // Les AIDES de git (`credential-store`, `credential-cache`) : leur `get`
+    // ECRIT le credential enregistre sur la sortie standard (la ligne
+    // `password=`) -- c'est la meme lecture de secret que `credential fill`.
+    // `store` (il ecrit) et `erase` (il efface) ne l'affichent pas.
+    if (vals[j] === "git" && (vals[j + 1] === "credential-store" || vals[j + 1] === "credential-cache") &&
+        (vals[j + 2] === "get" || vals[j + 2] === "--get")) return j;
+  }
+  return -1;
+}
+
+// Un etage de tuyau qui REMPLACE la valeur par un masque (`sed`, `awk`).
+function credentialStageMasks(st) {
+  if (!st.words.length) return false;
+  const prog = dockerBaseName(String(st.words[0].w.value).toLowerCase());
+  const args = st.words.slice(1).map((it) => String(it.w.value)).join(" ");
+  if (prog === "sed") {
+    return /password/i.test(args) && /\bs\/?/.test(args) && /(\*+|x{3,}|redact|mask|present)/i.test(args);
+  }
+  if (prog === "awk") return /password/i.test(args) && /(substr|length|printf)/i.test(args);
+  return false;
+}
+
+// La cible de la DERNIERE redirection de sortie standard de l'etage.
+function envStageFileRedirectTarget(text, words, stages, s) {
+  const st = stages[s];
+  if (!st.words.length) return null;
+  const span = text.slice(st.words[0].w.start, dockerStageRawEnd(text, words, stages, s));
+  const re = /&>>?|\d*>>?/g;
+  let m;
+  let target = null;
+  while ((m = re.exec(span)) !== null) {
+    const op = m[0];
+    // `>&2`, `2>&1` : duplication de descripteur, pas une redirection de sortie.
+    if (op.charAt(op.length - 1) === "&") continue;
+    const fd = /^\d+/.exec(op);
+    if (fd !== null && fd[0] !== "1") continue; // `2>` : la sortie d'erreur
+    const rest = span.slice(m.index + op.length);
+    const tm = /^[ \t]*("[^"]*"|'[^']*'|[^\s;|&<>]+)/.exec(rest);
+    if (tm) target = tm[1];
+  }
+  return target;
+}
+
+// Les arguments d'un `print(...)`, a un niveau : `print(k, "len", len(line))`
+// n'affiche que la cle et la longueur -- c'est un masque ; `print(k, len(line),
+// line)` affiche la valeur brute : ce n'est plus un masque.
+function credentialPrintArgs(code) {
+  const out = [];
+  const re = /\bprint\s*\(/gi;
+  let m;
+  while ((m = re.exec(code)) !== null) {
+    let depth = 1;
+    let i = re.lastIndex;
+    for (; i < code.length && depth > 0; i += 1) {
+      const c = code.charAt(i);
+      if (c === "(") depth += 1;
+      else if (c === ")") depth -= 1;
+    }
+    const body = code.slice(re.lastIndex, i - 1);
+    let d = 0;
+    let cur = "";
+    for (let k = 0; k < body.length; k += 1) {
+      const c = body.charAt(k);
+      if (c === "(" || c === "[" || c === "{") d += 1;
+      else if (c === ")" || c === "]" || c === "}") d -= 1;
+      if (c === "," && d === 0) { out.push(cur.trim()); cur = ""; continue; }
+      cur += c;
+    }
+    if (cur.trim()) out.push(cur.trim());
+    re.lastIndex = i;
+  }
+  return out;
+}
+
+// Un nom qui porte la valeur brute.
+const CREDENTIAL_RAW_NAMES = /^(?:t|s|tx|txt|text|content|contents|data|line|lines|val|value|raw|secret|password)$/i;
+
+// Un corps de programme (heredoc ou `-c`) qui lit un credential et n'en montre
+// que la longueur ou le prefixe : le code se lit dans le texte BRUT -- le
+// corps d'un heredoc non shell est masque dans le texte de travail.
+function credentialCodeMasks(code) {
+  if (!/\b(len|substr|slice)\s*\(/.test(code)) return false;
+  if (!/\bsplit\s*\(/.test(code)) return false;
+  // La valeur brute ne doit pas etre affichee : ni seule, ni dans une chaine.
+  for (const arg of credentialPrintArgs(code)) {
+    if (CREDENTIAL_RAW_NAMES.test(arg)) return false;
+    if (/^f?["'][^"']*\{[^}]*\}[^"']*["']$/.test(arg)) return false;
+  }
+  return true;
+}
+
+// Un programme du texte qui masque un credential.
+function credentialBodyMasks(text) {
+  const hd = /<<-?\s*'?([A-Za-z_][A-Za-z0-9_]*)'?\r?\n([\s\S]*?)(?:\r?\n\1\b|$)/g;
+  let m;
+  while ((m = hd.exec(text)) !== null) {
+    if (credentialCodeMasks(m[2])) return true;
+  }
+  const one = /\bpython3?\b[^\n]*?-c\s+(['"])([\s\S]*?)\1/g;
+  while ((m = one.exec(text)) !== null) {
+    if (credentialCodeMasks(m[2])) return true;
+  }
+  return false;
+}
+
+// La fenetre de commande qui entoure une occurrence du fichier : du dernier
+// separateur (`;`, fin de ligne) au suivant. Un tuyau ne separe pas : une
+// ligne de commande est une seule sequence.
+function credentialCommandWindow(text, at) {
+  let start = 0;
+  for (let i = at - 1; i >= 0; i -= 1) {
+    const c = text.charAt(i);
+    if (c === ";" || c === "\n" || c === "\r") { start = i + 1; break; }
+  }
+  let end = text.length;
+  for (let i = at; i < text.length; i += 1) {
+    const c = text.charAt(i);
+    if (c === ";" || c === "\n" || c === "\r") { end = i; break; }
+  }
+  return text.slice(start, end);
+}
+
+// Une fenetre qui relit le fichier et le masque : un compte, un prefixe, une
+// longueur.
+function credentialWindowMasks(win) {
+  if (!win) return false;
+  if (/\bgrep\b[^\n]*(?:\s-[A-Za-z]*[cq][A-Za-z]*\b|--count\b|--quiet\b)/i.test(win)) return true;
+  if (/\bawk\b[^\n]*password[^\n]*(?:substr|length)/i.test(win)) return true;
+  if (/\bsed\b[^\n]*password[^\n]*\bs\/?[^\n]*(?:\*+|x{3,}|redact|mask)/i.test(win)) return true;
+  return false;
+}
+
+// Le fichier de sortie est masque dans la meme ligne de commande ?
+function credentialFileMasked(text, base, from) {
+  if (!base) return false;
+  const tail = text.slice(from);
+  if (tail.indexOf(base) === -1) return false; // le fichier n'est pas relu
+  let at = from;
+  for (;;) {
+    at = text.indexOf(base, at);
+    if (at === -1) break;
+    if (credentialWindowMasks(credentialCommandWindow(text, at))) return true;
+    at += base.length;
+  }
+  // Un programme (heredoc, `-c`) qui lit le fichier et n'en montre que la
+  // longueur ou le prefixe.
+  return credentialBodyMasks(tail);
+}
+
 // Texte de travail d'un scan Bash : continuations recollees, corps de heredoc
 // d'un lecteur non shell masques (expansions conservees).
 function bashWorkInfo(text) {
@@ -6960,6 +7416,11 @@ function bashWorkInfo(text) {
 
 // Le mot `env` ou `printenv` (frontiere de mot) : sans lui, rien a lire ici.
 const HOST_ENV_WORD_RE = /(?:^|[^A-Za-z0-9_])(?:env|printenv)(?:[^A-Za-z0-9_]|$)/i;
+
+// La lecture d'un credential git (`git credential fill`, `gh auth
+// git-credential get`) : elle ecrit la ligne `password=` sur la sortie
+// standard (#5912, volet pattern-glob).
+const GIT_CREDENTIAL_READ_RE = /(?:^|[^A-Za-z0-9_])git(?:\.exe)?"?\s+credential\s+(?:fill|get)\b|(?:^|[^A-Za-z0-9_])gh(?:\.exe)?"?\s+auth\s+git-credential\s+(?:get|fill)\b|(?:^|[^A-Za-z0-9_])git(?:\.exe)?"?\s+credential-(?:store|cache)\s+(?:-{0,2}get)\b/i;
 
 // `env` / `printenv` nus (Bash) : un vidage de l'environnement du processus.
 // Revue ai-01 du 31/12 sur PR #6013 :
@@ -6982,10 +7443,63 @@ function hostEnvStageScan(text, tool, info) {
   const stages = dockerStages(work, words);
   for (let s = 0; s < stages.length; s += 1) {
     const items = stages[s].words;
+    // L'index du credential est le meme pour tous les mots de l'etage : il est
+    // calcule une fois par etage (par mot, le cout etait quadratique).
+    const credIdx = tool === "Bash" ? gitCredentialReadIndex(credentialVals(items)) : -1;
     for (let t = 0; t < items.length; t += 1) {
       // `E=/usr/bin/env` est une AFFECTATION (corpus T-029), pas le programme.
       if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(items[t].w.value)) continue;
       const base = dockerBaseName(items[t].w.value);
+      // #5912 (volet `git credential`, revue ai-01 du 01/01) : `git credential
+      // fill` ecrit la ligne `password=` sur la sortie standard -- une lecture
+      // de secret nommee, comme `gh auth token`. Jete, range, compte ou
+      // empreinte : la valeur passe ; masquee (remplacee, prefixe, longueur)
+      // avant d'atteindre l'ecran : elle passe aussi. Sortie a l'ecran, ou
+      // vers un fichier que rien ne masque : refus.
+      // La branche est lue AVANT celle de `gh` : `gh auth git-credential get`
+      // est une lecture de credential, pas une lecture de jeton -- et la
+      // branche de `gh` laisse passer (`continue`) ce qu'elle ne reconnait pas.
+      if (tool === "Bash") {
+        if (credIdx === t) {
+          const posCred = bashCommandWord(words, items[t].idx);
+          if (posCred === "doubt") { out.doubtful = true; continue; }
+          if (!posCred) continue;
+          // `--help` demande l'aide : aucun mot de passe ne sort.
+          if (items.slice(t).some((it) => String(it.w.value) === "--help")) continue;
+          let useCred = bashEnvReadUse(work, words, stages, s, t, info.masked, true);
+          // #5912 (revue ai-01 du 01/01, point 4) : substitution de processus
+          // (`docker login --password-stdin < <(git credential fill)`) : le
+          // programme qui la consomme decide (bashProcSubKeeps).
+          if (useCred.displayed) {
+            const kept = bashProcSubKeeps(work, words, stages, items[t].idx);
+            if (kept) useCred = kept;
+          }
+          if (!useCred.displayed) {
+            // Jetee, rangee, passee : oui -- mais la sortie de la lecture doit
+            // rester DANS la capture (`X=$(git credential fill 1>&2)` l'affiche,
+            // `X=$(git credential fill | tee fic)` l'ecrit).
+            const close = bashCaptureCloseAfter(work, words, items[t].idx);
+            if (close >= 0 && ghReadStageLeak(work, words, stages, s, close)) {
+              out.hit = envHit("git-credential");
+              return out;
+            }
+            // Rangee : ses usages sont suivis (`X=$(git credential fill); echo "$X"`).
+            for (const v of useCred.names || []) out.stores.push({ name: v, at: useCred.at });
+            continue;
+          }
+          // Le tuyau qui REMPLACE la valeur par un masque.
+          const nextStage = stages[s + 1];
+          if (nextStage && credentialStageMasks(nextStage)) continue;
+          // Le fichier : il passe si la meme ligne de commande le masque.
+          const target = envStageFileRedirectTarget(work, words, stages, s);
+          const baseFile = target
+            ? String(target).replace(/^["']|["']$/g, "").split(/[\\/]/).pop()
+            : null;
+          if (baseFile && credentialFileMasked(text, baseFile, words[items[t].idx].start)) continue;
+          out.hit = envHit("git-credential");
+          return out;
+        }
+      }
       // Sous l'outil PowerShell, la lecture du jeton est jugee par scanPsEnvText
       // (projection sur `$env:GH_TOKEN`) : la syntaxe lue ici est celle de bash.
       if (tool === "Bash" && isGhProgram(items[t].w.value)) {
@@ -7001,6 +7515,14 @@ function hostEnvStageScan(text, tool, info) {
         if (!posGh) continue;
         const hostGh = bashCaptureHost(work, words, items[t].idx);
         let useGh = bashEnvReadUse(work, words, stages, s, t, info.masked, true);
+        // #5912 (revue ai-01 du 01/01, point 4) : substitution de processus
+        // (`docker login --password-stdin < <(gh auth token)`) : le programme
+        // qui la consomme decide (bashProcSubKeeps). Un etage qui reduit deja
+        // la valeur (`<(gh auth token | wc -c)`) est juge par le tuyau, avant.
+        if (useGh.displayed) {
+          const kept = bashProcSubKeeps(work, words, stages, items[t].idx);
+          if (kept) useGh = kept;
+        }
         let hostUse = hostGh >= 0 ? hostGh : bashStageCaptureHost(work, words, stages, s);
         if (useGh.displayed) {
           // #6035 : l'affectation qui ouvre la substitution range la lecture.
@@ -7132,7 +7654,12 @@ function bashEnvironmentReads(text) {
 
 function scanHostEnvProgram(text, tool, d) {
   const reads = tool === "Bash" && !(d || 0) && !bashStoredBusy ? bashEnvironmentReads(text) : [];
-  const info = reads.length || HOST_ENV_WORD_RE.test(text) || GH_TOKEN_READ_RE.test(text) ? bashWorkInfo(text) : null;
+  // #5912 (revue ai-01 du 01/01, point 3) : une CONTINUATION DE LIGNE (`gh \`
+  // puis `auth token` a la ligne suivante) est une seule commande. Le
+  // pre-filtre separe donc sur le texte JOINT, sans quoi la lecture du jeton
+  // n'est meme pas cherchee.
+  const joined = joinContinuations(text, true).joined;
+  const info = reads.length || HOST_ENV_WORD_RE.test(text) || GH_TOKEN_READ_RE.test(joined) || GIT_CREDENTIAL_READ_RE.test(joined) ? bashWorkInfo(text) : null;
   const own = hostEnvStageScan(text, tool, info);
   for (const r of reads) own.stores.push(r);
   if (own.hit) return { hit: own.hit, doubtful: false };
@@ -7141,24 +7668,39 @@ function scanHostEnvProgram(text, tool, d) {
   const work = info.work;
   const stores = own.stores;
   const nested = [];
-  const words = bashWords(work, nested);
+  const nestedSpans = [];
+  const words = bashWords(work, nested, nestedSpans);
   const stages = dockerStages(work, words);
   if ((d || 0) < PS_REREAD_MAX_DEPTH) {
     // Positions des corps releves : UNE passe (les corps sont pousses dans
     // l'ordre du texte) -- un `indexOf` par corps serait quadratique.
+    // #5912 (revue ai-01 du 01/01, point 2) : la position NOTEE par bashWords
+    // fait foi. La retrouver par le TEXTE du corps donnerait la premiere
+    // copie -- une copie dans un autre contexte, parfois sans guillemets --
+    // et le verdict de celle-ci, pas celui de la copie reellement evaluee.
     const nestedAt = [];
     let cursor = 0;
     for (let k = 0; k < nested.length; k += 1) {
+      const span = nestedSpans[k];
+      if (span && span.start >= 0 && work.slice(span.start, span.end) === nested[k]) {
+        nestedAt.push(span.start);
+        cursor = span.end;
+        continue;
+      }
       const at = work.indexOf(nested[k], cursor);
       nestedAt.push(at);
       cursor = at === -1 ? cursor : at + nested[k].length;
     }
     for (let k = 0; k < nested.length; k += 1) {
-      if (!nested[k] || !(/(?:env|printenv)/i.test(nested[k]) || GH_TOKEN_READ_RE.test(nested[k]))) continue;
+      if (!nested[k] || !(/(?:env|printenv)/i.test(nested[k]) || GH_TOKEN_READ_RE.test(nested[k]) || GIT_CREDENTIAL_READ_RE.test(nested[k]))) continue;
       // #6035 : `$(gh auth token …)`, lecture d'un jeton sans nom de variable
       // (corps sans operateur, ou dont la lecture atteint la sortie du corps) ;
-      // le mot-hote decide (range, passe, montre).
-      if (bashNestedIsGhTokenRead(nested[k]) || bashNestedGhReadReaches(nested[k])) {
+      // le mot-hote decide (range, passe, montre). #5912 : la lecture d'un
+      // credential git (`"$(git credential fill)"`) se juge de meme.
+      const tokenRead = bashNestedIsGhTokenRead(nested[k]) || bashNestedGhReadReaches(nested[k]);
+      const kind = tokenRead ? "gh-token"
+        : (bashNestedIsCredentialRead(nested[k]) || bashNestedCredentialReadReaches(nested[k])) ? "git-credential" : null;
+      if (kind !== null) {
         const openGh = nestedAt[k] - (work[nestedAt[k] - 1] === "(" ? 2 : 1);
         const hostGh = bashWordAt(words, Math.max(0, openGh));
         let useGh = bashNestedUse(work, words, stages, nested[k], nestedAt[k], info.masked);
@@ -7183,11 +7725,11 @@ function scanHostEnvProgram(text, tool, d) {
           // #6035 : rangee, oui -- mais la sortie de la lecture doit rester DANS
           // la capture : `X=$(gh auth token 1>&2)` l'affiche, `X=$(gh auth token |
           // tee fic)` l'ecrit, l'affectation n'en range qu'une copie.
-          if (ghBodyLeak(nested[k])) return { hit: envHit("gh-token"), doubtful: false };
-          for (const v of useGh.names || []) stores.push({ name: v, at: useGh.at, gh: true });
+          if ((kind === "gh-token" ? ghBodyLeak : credentialBodyLeak)(nested[k])) return { hit: envHit(kind), doubtful: false };
+          for (const v of useGh.names || []) stores.push({ name: v, at: useGh.at, gh: kind === "gh-token" });
           continue;
         }
-        return { hit: envHit("gh-token"), doubtful: false };
+        return { hit: envHit(kind), doubtful: false };
       }
       // LIRE n'est pas AFFICHER (revue ai-01 du 31/12, point 4) : une lecture
       // NOMMEE (`"$(printenv NOM)"`) rangee ou passee a un programme passe.
@@ -7367,8 +7909,14 @@ function scanSegment(text, from, cwd, ctx, verbIndex, bound, cmd, quote0, resync
   // retirer recollerait des noms que bash ne forme pas (`cat credential`s.json`
   // est une erreur de syntaxe, rien n'est lu). Un corps PowerShell ouvert
   // depuis Bash (powershell -Command '…') arrive ici avec tool === "PowerShell".
+  // Volet `pattern-glob` (#5912) : le texte d'un MOTIF (`-Pattern`, operateurs
+  // `-match` / `-replace`) n'est pas un operande de chemin. Il est retire du
+  // segment AVANT le decoupage en jetons : sous PowerShell, le decoupage coupe
+  // une chaine citee a ses `<` et `>`, et le fragment `.*` d'un motif
+  // `<title>.*</title>` ressemble alors a un joker qui atteint `.env`.
+  const psPatternValues = Boolean(ctx && ctx.tool === "PowerShell" && !cmd);
   const tokenLines = (s) => {
-    const line = readable(s);
+    const line = readable(psPatternValues ? psWithoutPatternValues(s) : s);
     const out = tokensOf(line, cmd, psComma);
     if (line.indexOf("`") === -1 || !ctx || ctx.tool !== "PowerShell") return out;
     const bare = stripEscapeBackticks(line).stripped;
@@ -8219,6 +8767,83 @@ function relativeTail(cwd, v, firstGlob) {
 // `main` refuse `-Pattern .env journal` (forme a espace : la valeur est un
 // jeton de plus) et laisse passer `-Pattern:.env journal` (forme collee) : la
 // forme collee donne le verdict de la forme a espace, MOTIF excepte.
+// La valeur d'un motif : une chaine citee, ou un mot nu. La chaine citee est
+// lue comme PowerShell la lit : `''` echappe l'apostrophe, l'accent grave
+// echappe le guillemet. Une chaine non terminee va jusqu'a la fin du texte.
+function psPatternValueSpan(text, i) {
+  if (i >= text.length) return null;
+  const c = text[i];
+  if (c === "'" || c === '"') {
+    let j = i + 1;
+    while (j < text.length) {
+      if (c === "'" && text[j] === "'") {
+        if (text[j + 1] === "'") {
+          j += 2;
+          continue;
+        }
+        return { start: i, end: j + 1, quote: c };
+      }
+      if (c === '"' && text[j] === '"') {
+        if (text[j - 1] === "`") {
+          j += 1;
+          continue;
+        }
+        return { start: i, end: j + 1, quote: c };
+      }
+      if (c === '"' && text[j] === "`") {
+        j += 1;
+        continue;
+      }
+      j += 1;
+    }
+    return { start: i, end: text.length, quote: c };
+  }
+  let j = i;
+  while (j < text.length && !/[\s|;&<>(){},]/.test(text[j])) j += 1;
+  if (j === i) return null;
+  return { start: i, end: j, quote: "" };
+}
+
+// Le texte d'un motif retire du segment : sa valeur n'est un operande de
+// chemin dans aucun cas (le motif ne nomme aucun fichier), et le fragment
+// d'un joker (`.*`) ne peut plus naitre. Le motif est remplace par un mot
+// INERTE : la citation est conservee (l'equilibre des guillemets du segment
+// ne bouge pas) et le reste du segment est inchange.
+// PORTEE : l'outil PowerShell seulement -- sous bash, les chaines citees sont
+// reassemblees (bashWords) et le motif entier ne ressemble pas a un joker.
+function psWithoutPatternValues(text) {
+  if (!text || text.indexOf("-") === -1) return text;
+  const spans = [];
+  const collect = (re) => {
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      let i = m.index + m[0].length;
+      if (text[i] === ":") i += 1; // forme collee `-Pattern:.env`
+      while (i < text.length && (text[i] === " " || text[i] === "\t")) i += 1;
+      const span = psPatternValueSpan(text, i);
+      if (span) {
+        spans.push(span);
+        re.lastIndex = span.end;
+      }
+    }
+  };
+  collect(PS_PATTERN_PARAM_RE);
+  collect(PS_PATTERN_OP_RE);
+  if (!spans.length) return text;
+  spans.sort((a, b) => a.start - b.start);
+  let out = "";
+  let last = 0;
+  for (const s of spans) {
+    if (s.start < last) continue; // emboitement : le premier span gagne
+    out += text.slice(last, s.start);
+    out += s.quote ? s.quote + "PATTERN" + s.quote : "PATTERN";
+    last = s.end;
+  }
+  out += text.slice(last);
+  return out;
+}
+
 function variants(tok) {
   const out = [tok];
   const stripped = tok.replace(/^[^=]*=(?=\.|~|\/|\$|[A-Za-z]:[\\/])/, "");
@@ -9662,7 +10287,7 @@ function bashCloseBacktick(text, open) {
   }
   return -1;
 }
-function bashWords(text, nested) {
+function bashWords(text, nested, nestedAt) {
   const out = [];
   const n = text.length;
   const isOp = (c) => c === "|" || c === "&" || c === ";" || c === "<" || c === ">" || c === "(" || c === ")";
@@ -9737,6 +10362,13 @@ function bashWords(text, nested) {
             const close = dollar || text[j] === "`" ? closeOf(j + (dollar ? 1 : 0), dollar ? "(" : "`") : -1;
             if (close > j) {
               dn.push(text.slice(j + (dollar ? 2 : 1), close));
+              // #5912 (revue ai-01 du 01/01, point 2) : la position du corps
+              // est notee ICI. La retrouver par son TEXTE donnerait la
+              // PREMIERE copie du corps dans la commande -- une copie sans
+              // guillemets, dans un autre contexte (`true x:$(gh auth token)@h
+              // && echo "$(gh auth token)"` : c'est la seconde, affichee, qui
+              // compte).
+              if (nestedAt) nestedAt.push({ start: j + (dollar ? 2 : 1), end: close });
               dEnd = close;
             }
           }
@@ -9773,6 +10405,7 @@ function bashWords(text, nested) {
         const close = closeOf(i, "`");
         if (close > i) {
           nested.push(text.slice(i + 1, close));
+          if (nestedAt) nestedAt.push({ start: i + 1, end: close });
           spanEnd = close;
         }
       }
@@ -12538,6 +13171,9 @@ function publicName(hit) {
     // #6035 : le programme et sa sous-commande, jamais le compte ni le jeton.
     case "gh-token":
       return "jeton de connexion de gh (gh auth token)";
+    // #5912 : idem pour le credential git -- jamais le mot de passe.
+    case "git-credential":
+      return "mot de passe de credential git (git credential fill)";
     default:
       return "fichier de cles";
   }
@@ -12557,6 +13193,8 @@ function blockMessage(hit) {
       : hit.kind === "dynamic-operand"
       ? "verbe d'affichage"
       : hit.kind === "gh-token"
+      ? "lecture du"
+      : hit.kind === "git-credential"
       ? "lecture du"
       : hit.kind === "env-named"
       ? "lecture de"
@@ -12592,6 +13230,16 @@ function blockMessage(hit) {
     lines.push("  gh auth status                             # le compte et son etat ; gh y masque le jeton");
     lines.push("Le ranger (`X=$(gh auth token …)`), le passer a un programme, le compter (`| wc -c`), le reduire a une empreinte (`| sha256sum`) ou le jeter (`> /dev/null`) n'est pas refuse.");
     lines.push("Il reste refuse quand la valeur sort de la variable : vers l'ecran (`X=$(gh auth token 1>&2)`), vers un fichier (`X=$(gh auth token | tee fic)`), ou par un tuyau qui la laisse passer (`gh auth token | tee /dev/tty`).");
+    return lines.join("\n") + "\n";
+  }
+  // #5912 : formes sures d'un credential git -- une presence, un compte, une
+  // longueur ; jamais le mot de passe.
+  if (hit.kind === "git-credential") {
+    lines.push("A la place :");
+    lines.push("  git credential fill | grep -c '^password='                    # une presence, sans le mot de passe");
+    lines.push("  git credential fill | sed -E 's/^(password=).+/\\1****/'         # le mot de passe masque");
+    lines.push("Le jeter (`> /dev/null`), le ranger (`X=$(git credential fill)`), le compter (`| wc -c`) ou le reduire a une empreinte (`| sha256sum`) n'est pas refuse.");
+    lines.push("Il reste refuse quand la valeur sort brute : vers l'ecran, ou vers un fichier que rien ne masque.");
     return lines.join("\n") + "\n";
   }
   // #5912 : formes permises de l'environnement -- les noms seuls, ou une
