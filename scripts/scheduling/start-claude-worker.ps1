@@ -622,6 +622,10 @@ $script:RescuedSubmoduleBranches = @()
 # ("le sauvetage ne se déclenche plus sur du travail livré") is measured in production.
 $script:SkippedSubmoduleTips = @()
 
+# #6064: entries of the main clone's .tmp/ that were there before the model ran and are gone
+# after it. That folder belongs to the interactive session of the seat. Reported by count.
+$script:ScratchLoss = @()
+
 # #3944 (#1156 v2 / web1 29/09): set when a rescue push was REFUSED — the local rescue branch
 # is then the ONLY copy of real worker work. The verdict must stay non-PASS and step 8 must
 # keep the worktree, or the branch dies with the worktree's submodule store (reproduces #3944).
@@ -1686,6 +1690,77 @@ function Claim-GitHubIssue {
     }
 }
 
+function Add-ScratchRule {
+    <#
+    .SYNOPSIS
+    Puts the scratch rule (#6064) in front of a task prompt, whatever its source.
+
+    .DESCRIPTION
+    On 01/01/2027 a run short of disk space wrote a cleanup script and deleted 76 folders of
+    the main clone's .tmp/, which a live interactive session was using. Nothing in its prompt
+    said that folder was not its own. First in the prompt: the status block stays last.
+    #>
+    param([string]$Prompt)
+
+    return (@(
+        "## Your scratch, and what is not yours"
+        "- Put temporary files in ``.tmp/`` under your current working directory. There, delete only the files you created yourself in this run."
+        "- Delete nothing else outside your current working directory, neither by a command nor by a script file you run: the ``.tmp/`` of the main clone belongs to a live interactive session."
+        "- Disk full: do not free space yourself. Stop, and end with ``STATUS: wait``, the missing space as REASON and ``RESUME_WHEN: timeout_hours:6``."
+        ""
+        $Prompt
+    ) -join "`n")
+}
+
+function Get-ScratchEntryNames {
+    <#
+    .SYNOPSIS
+    Names of the first-level entries of <Root>/.tmp; $null when they cannot be read.
+    #>
+    param([string]$Root)
+
+    $ScratchDir = Join-Path $Root ".tmp"
+    try {
+        if (-not [System.IO.Directory]::Exists($ScratchDir)) { return , [string[]]@() }
+        $Names = [string[]]@([System.IO.Directory]::GetFileSystemEntries($ScratchDir) | ForEach-Object { [System.IO.Path]::GetFileName($_) })
+        return , $Names
+    } catch {
+        Write-Log "Scratch count (#6064): $ScratchDir unreadable, nothing measured: $($_.Exception.Message)" "WARN"
+        return $null
+    }
+}
+
+function Update-ScratchLoss {
+    <#
+    .SYNOPSIS
+    Compares <Root>/.tmp with the names read before the model ran (#6064).
+
+    .DESCRIPTION
+    Sets $script:ScratchLoss to the names that disappeared and writes them to the local log.
+    Names, not a difference of counts: new entries would hide as many deletions. A measure,
+    not a guard: the interactive session may have removed its own files meanwhile.
+    #>
+    param([AllowNull()][string[]]$Before, [string]$Root)
+
+    if ($null -eq $Before) { return }
+    $After = Get-ScratchEntryNames -Root $Root
+    if ($null -eq $After) { return }
+    $script:ScratchLoss = @($Before | Where-Object { $_ -notin $After })
+    if ($script:ScratchLoss.Count -gt 0) {
+        $Shown = @($script:ScratchLoss | Select-Object -First 100) -join ', '
+        Write-Log "Scratch count (#6064): $($script:ScratchLoss.Count) of the $($Before.Count) entries of $(Join-Path $Root '.tmp') disappeared during the model's run: $Shown" "WARN"
+    }
+}
+
+function Get-ScratchLossNote {
+    <#
+    .SYNOPSIS
+    The [SCRATCH_LOSS] paragraph of a [RESULT] comment (#6064); empty when nothing disappeared.
+    #>
+    if ($script:ScratchLoss.Count -eq 0) { return "" }
+    return "`n`n[SCRATCH_LOSS] $($script:ScratchLoss.Count) entries of the main clone's ``.tmp/`` disappeared while the model ran. That folder belongs to the interactive session of this seat; the session may have removed them itself. Names: worker log of this run. (#6064)"
+}
+
 function Build-GitHubPrompt {
     <#
     .SYNOPSIS
@@ -2036,6 +2111,8 @@ function Mark-TaskAsComplete {
                         }) -join "`n"
                         $Body += "`n`n[SUBMODULE_SKIPPED] #5386 point 2 — pointe submodule déjà livrée (Delivered = contenu déjà sur origin/main ; OnRemote = déjà publiée sous une réf distante) : rien poussé, pointeur remis sur main.`n$SubmodSkipLines"
                     }
+                    # #6064: count only, the names stay in the local log.
+                    $Body += Get-ScratchLossNote
                     # #5386 point 3: the refusal must be visible in EVERY verdict, not only the
                     # BLOCKED one — a run can deliver a PR (or reconcile artifacts) and still
                     # leave uncommitted submodule work behind, preserved nowhere but the kept
@@ -8228,7 +8305,10 @@ REASON: [rapport d'audit : anomalies detectees, counts d'outils]
     if (Test-WatchdogTimeout) { exit 2 }
 
     # 4. Exécuter Claude avec mode sélectionné
+    $Task.prompt = Add-ScratchRule -Prompt $Task.prompt
+    $ScratchBefore = Get-ScratchEntryNames -Root $RepoRoot
     $Result = Invoke-Claude -ModeId $SelectedMode -Prompt $Task.prompt -WorkingDir $WorktreePath -MaxIter $AdjustedIterations
+    Update-ScratchLoss -Before $ScratchBefore -Root $RepoRoot
 
     # DryRun: stop after showing the command (Invoke-Claude already logged it)
     if ($DryRun) {
@@ -8259,6 +8339,7 @@ REASON: [rapport d'audit : anomalies detectees, counts d'outils]
             $Model = $EscalatedModel
 
             $Result = Invoke-Claude -ModeId $SelectedMode -Prompt $Task.prompt -WorkingDir $WorktreePath -MaxIter $AdjustedIterations
+            Update-ScratchLoss -Before $ScratchBefore -Root $RepoRoot
 
             # Restaurer le modèle original
             $Model = $OriginalModel

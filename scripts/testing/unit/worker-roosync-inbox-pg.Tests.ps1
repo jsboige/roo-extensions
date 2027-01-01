@@ -370,7 +370,7 @@ Describe 'Worker inbox PG-first (B14 #4131)' {
             # Get-Sha8 et Get-TaggedRefusals sont ses appeles du worker de la
             # branche "github" : charges pour que le chargement couvre tous ses
             # appeles, jamais executes par ces tests (source "roosync" seulement).
-            $null = . (Join-Path $PSScriptRoot 'Import-WorkerFunctions.ps1') -Name @('Mark-TaskAsComplete', 'Get-Sha8', 'Get-TaggedRefusals')
+            $null = . (Join-Path $PSScriptRoot 'Import-WorkerFunctions.ps1') -Name @('Mark-TaskAsComplete', 'Get-Sha8', 'Get-TaggedRefusals', 'Get-ScratchLossNote')
 
             # Même fake-node cross-plateforme que le contexte Get-RooSyncInboxMessages,
             # + capture d'argv : le faux node écrit ses arguments dans $script:ArgvFile
