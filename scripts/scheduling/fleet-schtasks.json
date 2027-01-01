@@ -106,9 +106,10 @@
     },
     "roo-save-tool-usage-snapshot": {
       "installer": "scripts/scheduling/install-tool-usage-snapshot-schtask.ps1",
-      "runLevel": "Highest",
-      "requiresElevation": true,
-      "dryRunArgs": ["-DryRun"]
+      "runLevel": "Limited",
+      "requiresElevation": false,
+      "dryRunArgs": ["-DryRun", "-RunLevel", "Limited"],
+      "installArgs": ["-RunLevel", "Limited"]
     }
   }
 }
