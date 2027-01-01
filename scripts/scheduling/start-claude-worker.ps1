@@ -2946,6 +2946,41 @@ function Get-AdjustedIterations {
     return $AdjustedIterations
 }
 
+function Get-TaskIssueNumber {
+    <#
+    .SYNOPSIS
+    The issue number of a task: its id first (`github-<N>`, `issue-<N>`), its subject only without one.
+
+    .DESCRIPTION
+    #6069: the one place that computes it. The branch was named after the subject - an
+    issue title, which never holds its own number and may cite another - while the resume
+    looked for the number of the id: no interrupted GitHub task was ever found again.
+    #>
+    param([string]$TaskId, [string]$Subject)
+
+    if ($TaskId -match '(?:issue|github)-(\d+)') { return $Matches[1] }
+    if ($Subject -match '#(\d+)') { return $Matches[1] }
+    return $null
+}
+
+function Get-LocalOnlyCommitCount {
+    <#
+    .SYNOPSIS
+    Counts the commits of a checkout that no remote branch holds; -1 when git cannot say.
+
+    .DESCRIPTION
+    -AllBranches is for a submodule of a linked worktree: its store lives and dies with
+    the worktree, branches included. The parent's branches outlive it: HEAD is enough.
+    #>
+    param([string]$RepoPath, [switch]$AllBranches)
+
+    $Tips = if ($AllBranches) { '--branches HEAD' } else { 'HEAD' }
+    $Count = @(& cmd /c "git -C ""$RepoPath"" rev-list --count $Tips --not --remotes 2>&1") |
+        Where-Object { "$_" -match '^\d+$' } | Select-Object -First 1
+    if ($LASTEXITCODE -ne 0 -or $null -eq $Count) { return -1 }
+    return [int]"$Count"
+}
+
 function Find-ExistingWorktree {
     <#
     .SYNOPSIS
@@ -2958,7 +2993,7 @@ function Find-ExistingWorktree {
     .OUTPUTS
     Hashtable avec { worktreePath, state, branch, hasChanges } si un worktree reprise possible, $null sinon.
     #>
-    param([string]$TaskId)
+    param([string]$TaskId, [string]$Subject)
 
     $WorktreeDir = Join-Path $RepoRoot ".claude\worktrees"
     if (-not (Test-Path $WorktreeDir)) { return $null }
@@ -2966,10 +3001,8 @@ function Find-ExistingWorktree {
     $Machine = $env:COMPUTERNAME.ToLower()
 
     # Chercher les worktrees correspondants à cette machine
-    $WorktreePattern = "wt-worker-$Machine-*"
-    if ($TaskId -match '(?:issue|github)-(\d+)') {
-        $WorktreePattern = "wt-$($Matches[1])-$Machine-*"
-    }
+    $IssueNum = Get-TaskIssueNumber -TaskId $TaskId -Subject $Subject
+    $WorktreePattern = if ($IssueNum) { "wt-$IssueNum-$Machine-*" } else { "wt-worker-$Machine-*" }
 
     $CandidateDirs = Get-ChildItem $WorktreeDir -Filter "$WorktreePattern" -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime -Descending
@@ -3048,6 +3081,30 @@ function Find-ExistingWorktree {
                     unfinished = $UnfinishedCommit
                 }
             } else {
+                # #6069: "clean" ends in a removal, and a clean status says nothing of
+                # commits that exist only here (run killed before its push).
+                $LocalCommits = Get-LocalOnlyCommitCount -RepoPath $WorktreePath
+                $SubPath = "$WorktreePath/mcps/internal"
+                $SubCommits = if (Test-Path -LiteralPath "$SubPath/.git") { Get-LocalOnlyCommitCount -RepoPath $SubPath -AllBranches } else { 0 }
+                if ($LocalCommits -ne 0 -or $SubCommits -ne 0) {
+                    # `push -u` writes this key: absent (or main, the creation base) = never pushed.
+                    $PushedTo = @(& cmd /c "git -C ""$WorktreePath"" config --get ""branch.$Branch.merge"" 2>&1") | Select-Object -First 1
+                    if ($Branch -and $LocalCommits -gt 0 -and "$PushedTo" -ne "refs/heads/$Branch") {
+                        Write-Log "✅ Worktree propre avec $LocalCommits commit(s) jamais poussé(s) - REPRISE POSSIBLE (#6069)"
+                        return @{
+                            worktreePath = $WorktreePath
+                            state = "resume"
+                            branch = $Branch
+                            hasChanges = $true
+                            unfinished = $false
+                            localCommits = $LocalCommits
+                        }
+                    }
+                    # Pushed once (the branch may be delivered by a squash), detached, work in
+                    # the submodule only, or unreadable: neither resumed nor removed.
+                    Write-Log "Worktree CONSERVÉ, ni repris ni supprimé (#6069) : commits présents ici seulement (parent=$LocalCommits, mcps/internal=$SubCommits ; -1 = illisible) : $WorktreePath" "WARN"
+                    continue
+                }
                 Write-Log "ℹ️ Worktree propre (0 changements) - suppression et recréation recommandée"
                 # On pourrait supprimer ici, mais on laisse Create-Worktree le faire
                 return @{
@@ -3431,7 +3488,7 @@ function Create-Worktree {
     }
 
     # 1. Chercher d'abord un worktree existant du run précédent
-    $ExistingWt = Find-ExistingWorktree -TaskId $TaskId
+    $ExistingWt = Find-ExistingWorktree -TaskId $TaskId -Subject $Task.subject
 
     if ($ExistingWt) {
         # #3944 run 2 : worktree CONSERVÉ au run précédent (push de secours refusé).
@@ -3444,7 +3501,11 @@ function Create-Worktree {
             Write-Log "Worktree CONSERVÉ (#3944 run suivant): marqueur PHANTOM-RESCUE présent — ni reset, ni remove, ni réutilisation: $($ExistingWt.worktreePath). Le run travaille sur le checkout principal." "WARN"
             return $null
         }
-        if ($ExistingWt.state -eq "resume") {
+        if ($ExistingWt.state -eq "resume" -and $Task -and $Task.source -eq "fallback" -and ($ExistingWt.unfinished -or $ExistingWt.localCommits)) {
+            # #6069: a maintenance run looks for `wt-worker-*`, a name any task without a
+            # number leaves. The reset below would erase the commits kept for that task.
+            Write-Log "Worktree CONSERVÉ (#6069) : travail d'une tâche interrompue, ni reset ni réutilisation par la maintenance : $($ExistingWt.worktreePath)" "WARN"
+        } elseif ($ExistingWt.state -eq "resume") {
             # #2834: maintenance runs (source = "fallback") produce no valuable commits
             # (safety auto-commit only) but accumulate cruft across days — stray 0-byte
             # files (path-quoting artefacts like `C`/`D`), auto-commits, phantom
@@ -3469,7 +3530,7 @@ function Create-Worktree {
 
                 # Ajouter un contexte de continuation au prompt si fourni
                 if ($Task -and $Task.prompt) {
-                    $Task.prompt = "[CONTINUATION FROM PREVIOUS SESSION - Resuming in existing worktree on branch '$($ExistingWt.branch)', with existing uncommitted changes or an [UNFINISHED] commit left by a run stopped by the time limit. Inspect git status / git log first and finish that work; do not start again.]`n`n" + $Task.prompt
+                    $Task.prompt = "[CONTINUATION FROM PREVIOUS SESSION - Resuming in existing worktree on branch '$($ExistingWt.branch)', with existing uncommitted changes, commits never pushed, or an [UNFINISHED] commit left by a run stopped by the time limit. Inspect git status / git log first and finish that work; do not start again.]`n`n" + $Task.prompt
                 }
             }
 
@@ -3483,9 +3544,8 @@ function Create-Worktree {
     }
 
     # 2. Créer un nouveau worktree
-    # Extract issue number from task subject for cleaner branch names
-    $IssueNum = $null
-    if ($Task -and $Task.subject -match '#(\d+)') { $IssueNum = $Matches[1] }
+    # Same number as Find-ExistingWorktree: this name is the one the next run looks for (#6069)
+    $IssueNum = Get-TaskIssueNumber -TaskId $TaskId -Subject $Task.subject
 
     # Branch naming: wt/{issue}-{machine}-{date} or wt/worker-{machine}-{date}
     $Machine = $env:COMPUTERNAME.ToLower()
@@ -5326,14 +5386,14 @@ function Save-UnfinishedWork {
         if ($AfterHead) { $AfterHead = "$AfterHead".Trim() }
         if ($AfterHead -and $AfterHead -eq $Result.BeforeCommit -and $EssentialBefore.Count -eq 0) {
             # The model had committed its work itself: clean status, ordinary subject.
-            # Find-ExistingWorktree reads that as "clean" and Create-Worktree removes
-            # the worktree, submodule commits included. Mark the tip.
+            # Mark the tip: the marker is what says "interrupted" to the next run, to a
+            # maintenance run, and to whoever reads the branch.
             $OwnCommits = (@(& cmd /c "git -C ""$WorktreePath"" rev-list --count origin/main..HEAD 2>&1") | Select-Object -First 1)
             $TipSubject = (@(& cmd /c "git -C ""$WorktreePath"" log -1 --format=%s 2>&1") | Select-Object -First 1)
             if ("$OwnCommits" -match '^[1-9]\d*$' -and "$TipSubject" -notmatch '\[UNFINISHED\]') {
                 & cmd /c "git -C ""$WorktreePath"" commit --allow-empty --only -m ""chore(worker): [UNFINISHED] work committed by the model before the time limit (#5708)"" -m ""Co-Authored-By: Claude-Code <noreply@anthropic.com>"" -m ""Lane: $WorkerLane"" 2>&1" | ForEach-Object { Write-Log "$_" "GIT" }
                 if ($LASTEXITCODE -ne 0) {
-                    $Result.Error = "the model's own commits are on the branch but the [UNFINISHED] marker commit failed: the next run would remove this worktree"
+                    $Result.Error = "the model's own commits are on the branch but the [UNFINISHED] marker commit failed: the next run sees them only while the branch stays unpushed"
                 } else {
                     $AfterHead = (@(& cmd /c "git -C ""$WorktreePath"" rev-parse HEAD 2>&1") | Select-Object -First 1)
                     $AfterHead = "$AfterHead".Trim()
@@ -5759,9 +5819,7 @@ function New-WorkerPR {
             return $null
         }
 
-        # Extract issue number from task subject
-        $IssueNum = $null
-        if ($Task.subject -match '#(\d+)') { $IssueNum = $Matches[1] }
+        $IssueNum = Get-TaskIssueNumber -TaskId $Task.id -Subject $Task.subject
 
         # Count commits for summary
         $CommitCount = (& cmd /c "git rev-list main..HEAD --count 2>&1").Trim()

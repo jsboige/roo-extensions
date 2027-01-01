@@ -1317,7 +1317,7 @@ Describe 'start-claude-worker.ps1 — #5708 time limit during model execution (b
             'Get-Sha8', 'Get-PhantomRefusalNote', 'Get-TaggedRefusals',
             'Get-SubmoduleLocalWork', 'Save-SubmoduleCommittedTip',
             'Test-WorktreeHasChanges', 'Save-UnfinishedWork', 'Find-ExistingWorktree',
-            'Mark-TaskAsComplete'
+            'Get-TaskIssueNumber', 'Get-LocalOnlyCommitCount', 'Mark-TaskAsComplete'
         )
 
         $script:Sandbox5708 = Join-Path ([System.IO.Path]::GetTempPath()) "w5708-$([guid]::NewGuid().Guid.Substring(0,8))"
@@ -1660,8 +1660,11 @@ exit /b 0
         $own = Get-Head5708 $Fx.Wt
         $script:RepoRoot = $Fx.Parent
         $script:Task = [pscustomobject]@{ id = 'github-5708' }
-        # Witness: before the marker, this branch reads as disposable.
-        (Find-ExistingWorktree -TaskId 'github-5708').state | Should -Be 'clean'
+        # Witness: before the marker, nothing says the run was interrupted; the branch is
+        # kept only because its commits were never pushed (#6069).
+        $before = Find-ExistingWorktree -TaskId 'github-5708'
+        $before.state | Should -Be 'resume'
+        $before.unfinished | Should -BeFalse
 
         $res = Save-UnfinishedWork -WorktreePath $Fx.Wt -Task $script:Task
         $res.Preserved | Should -BeTrue
