@@ -4302,11 +4302,180 @@ function psEnvIsDisplayed(text, index, items) {
   return true;
 }
 
+// #6035 (PowerShell) : `gh auth token`, `gh auth status --show-token` / `-t` --
+// le programme affiche SA propre cle : une lecture nommee SANS nom tape. Pour
+// juger l'emploi du jeton (range, passe a un programme, compte, jete, affiche),
+// la lecture est remplacee, dans une COPIE du texte, par la lecture nommee
+// canonique `$env:GH_TOKEN` : les regles des lectures `$env:` s'y appliquent
+// tel quel. Un refus qui ne vient QUE de cette lecture rend la famille
+// `gh-token` ; avec une autre lecture refusee dans la meme commande, le motif
+// de cette autre lecture reste le bon.
+// Portee d'une lecture : du mot-programme a la fin du segment de commande
+// (avant `| ; ) } < > &` ou une fin de ligne), chaines et parentheses
+// franchies. Un descripteur colle a une redirection (`2>$null`, `2>&1`)
+// appartient a la redirection, qui reste dans le texte projete.
+// Position de commande : debut du texte, ou apres `; | & ( {` , `=` (membre
+// droit d'une affectation, `$t = gh auth token`) ou une fin de ligne --
+// `echo gh auth token`, `'gh auth token'` ne sont pas des lectures.
+// `--help` / `-h` : l'aide, aucun jeton -- pas une lecture. Apres la
+// sous-commande, `-h` suivi d'un mot qui n'est pas une option est la forme
+// courte de `--hostname` (`gh auth status -h github.com --show-token`).
+function psSegmentEnd(text, from) {
+  let i = from;
+  let depth = 0;
+  while (i < text.length) {
+    const c = text[i];
+    if (c === "'" || c === '"') {
+      let j = i + 1;
+      while (j < text.length) {
+        if (c === '"' && text[j] === "`") { j += 2; continue; }
+        if (text[j] === c) {
+          if (c === "'" && text[j + 1] === "'") { j += 2; continue; }
+          break;
+        }
+        j += 1;
+      }
+      if (j >= text.length) return text.length;
+      i = j + 1;
+      continue;
+    }
+    if (c === "`") { i += 2; continue; }
+    if (c === "(") { depth += 1; i += 1; continue; }
+    if (c === ")") {
+      if (depth === 0) return i;
+      depth -= 1;
+      i += 1;
+      continue;
+    }
+    if (depth === 0 && "|;}\r\n<>&".indexOf(c) !== -1) return i;
+    i += 1;
+  }
+  return text.length;
+}
+
+// Les portions de texte en CHAINE (simple ou double). Un `gh auth token`
+// ecrit dans une chaine ne s'execute pas : ce n'est pas une lecture. Seule
+// une sous-expression `$(…)` d'une chaine double est executee par le shell.
+function psStringSpans(text) {
+  const out = [];
+  let i = 0;
+  while (i < text.length) {
+    const c = text[i];
+    if (c === "'" || c === '"') {
+      const start = i;
+      let j = i + 1;
+      while (j < text.length) {
+        if (c === '"' && text[j] === "`") { j += 2; continue; }
+        if (text[j] === c) {
+          if (c === "'" && text[j + 1] === "'") { j += 2; continue; }
+          break;
+        }
+        j += 1;
+      }
+      out.push({ start: start, end: j, quote: c });
+      i = j + 1;
+      continue;
+    }
+    i += 1;
+  }
+  return out;
+}
+
+// La position `at` est-elle du CODE ? (hors chaine, ou dans une
+// sous-expression `$(…)` d'une chaine double)
+function psInCode(text, spans, at) {
+  for (const sp of spans) {
+    if (at < sp.start || at >= sp.end) continue;
+    if (sp.quote === "'") return false;
+    let depth = 0;
+    for (let i = sp.start; i < at; i += 1) {
+      if (text[i] === "`") { i += 1; continue; }
+      if (text[i] === "$" && text[i + 1] === "(") { depth += 1; i += 1; continue; }
+      if (text[i] === ")" && depth > 0) depth -= 1;
+    }
+    return depth > 0;
+  }
+  return true;
+}
+
+function psGhTokenReads(text) {
+  const out = [];
+  const spans = psStringSpans(text);
+  const re = /(^|[;|&({=\r\n])[ \t]*(?:"[^"\r\n]*[\\/])?(?:[^\s|;&(){}"'`]*[\\/])?gh(?:\.exe)?"?[ \t]+(?:(?:-{1,2}[A-Za-z][\w-]*)(?:[ \t]+[^\s|;&(){}"'`]+)?[ \t]+)*auth[ \t]+(token|status)\b/ig;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const lead = /^[ \t]*/.exec(m[0].slice(m[1].length))[0].length;
+    const start = m.index + m[1].length + lead;
+    let end = psSegmentEnd(text, re.lastIndex);
+    if (/[0-9]/.test(text[end - 1] || "") && /[ \t]/.test(text[end - 2] || "")) end -= 1;
+    while (end > re.lastIndex && /[ \t]/.test(text[end - 1])) end -= 1;
+    const args = text.slice(re.lastIndex, end).split(/[ \t]+/).filter(Boolean).map((w) => w.toLowerCase());
+    if (args.some((w, i) => GH_HELP_WORDS.has(w) && !(w === "-h" && i + 1 < args.length && !/^--?[a-z]/.test(args[i + 1])))) continue;
+    if (m[2].toLowerCase() === "status" && !GH_TOKEN_STATUS_FLAGS.test(text.slice(re.lastIndex, end))) continue;
+    // Un mot ecrit dans une chaine n'est pas une lecture.
+    if (!psInCode(text, spans, start)) continue;
+    out.push({ start: start, end: end });
+    re.lastIndex = end;
+  }
+  return out;
+}
+
+// Une affectation COLLEE (`$x="…"`, `$h=@{…}`) : le membre droit commence
+// sans espace apres le `=`. Les regles `$env:` lisent l'affectation a cet
+// espace pres (mesure : `$x = "$($env:N)"` passe, `$x="$($env:N)"` est refuse
+// -- un ecart d'ECRITURE, pas d'emploi : dans les deux cas la valeur est
+// rangee, et le suivi de variable la juge sur ses usages). La projection ecrit
+// la forme a espace, pour que la lecture gh soit jugee comme son equivalente
+// `$env:` l'est. Ne touche que les textes qui portent une lecture gh : aucun
+// verdict de la garde de reference ne bouge.
+function psGluedAssign(text, at) {
+  const spans = psStringSpans(text);
+  let s = at;
+  for (const sp of spans) {
+    if (at >= sp.start && at < sp.end) { s = sp.start; break; }
+  }
+  const isOp = (i) => i >= 0 && /[=<>!+\-*/%|&]/.test(text.charAt(i));
+  // Membre droit direct : `$x="…"` , `$env:N="$(…)"`.
+  if (text.charAt(s - 1) === "=" && !isOp(s - 2)) return s - 1;
+  // Litteral de table : `$h=@{ 'cle' = "…$(…)" }` -- le `=` colle est celui
+  // de l'affectation du litteral, pas celui de l'entree.
+  const pre = text.slice(0, s);
+  const m = /(?:^|[;|&()\r\n{}])[ \t]*\$?(?:env:)?[A-Za-z_][A-Za-z0-9_]*([ \t]*=[ \t]*@\{[^{}]*)$/.exec(pre);
+  if (m) {
+    const eq = m.index + m[0].length - m[1].length + m[1].indexOf("=");
+    if (/[ \t]/.test(text.charAt(eq + 1))) return -1;   // deja espace
+    return eq;
+  }
+  return -1;
+}
+
+function psProjectGhToken(text, reads, replacement) {
+  let out = "";
+  let at = 0;
+  for (let k = 0; k < reads.length; k += 1) {
+    const r = reads[k];
+    const glue = psGluedAssign(text, r.start);
+    if (glue >= at) out += text.slice(at, glue + 1) + " " + text.slice(glue + 1, r.start);
+    else out += text.slice(at, r.start);
+    out += replacement;
+    at = r.end;
+  }
+  return out + text.slice(at);
+}
+
 // Sous l'outil PowerShell seulement : `$env:NOM`, `[Environment]::Get…`, et les
 // verbes d'objet (Get-ItemProperty, Get-Item, Get-ChildItem, gci, gp, gi, dir,
 // ls) lus avec le lexer PowerShell (antislash litteral).
 function scanPsEnvText(source) {
   const text = psBlankComments(source);
+  // #6035 : les lectures du jeton gh, relues comme la lecture nommee canonique.
+  const ghReads = psGhTokenReads(text);
+  if (ghReads.length) {
+    const asRead = scanPsEnvText(psProjectGhToken(text, ghReads, "$env:GH_TOKEN"));
+    if (!asRead.hit) return asRead;
+    const without = scanPsEnvText(psProjectGhToken(text, ghReads, "$null"));
+    return without.hit ? without : { hit: envHit("gh-token"), doubtful: false };
+  }
   let m;
   // Les mots du texte, lus UNE fois : l'affichage d'une occurrence s'y lit.
   const psItems = psWordItems(text);
@@ -5339,6 +5508,27 @@ const BASH_DIGEST_PROGRAMS = new Set([
   "md5sum", "sha1sum", "sha224sum", "sha256sum", "sha384sum", "sha512sum", "shasum", "b2sum", "cksum", "wc",
 ]);
 const BASH_PIPE_FILTERS = new Set(["tr", "cut", "head", "tail"]);
+// Role d'un etage qui recoit la valeur par un tuyau : `consume` (empreinte,
+// compte, ouverture de session -- la valeur ne ressort pas), `filter` (liste
+// fermee -- la valeur ressort, le programme suivant decide) ou `leak` (tout
+// autre programme, ou un filtre qui ecrit aussi dans un fichier).
+function bashPipeStageUse(text, words, st) {
+  const args = st.words.map((it) => String(it.w.value));
+  const prog = dockerBaseName(args[0]);
+  if (BASH_DIGEST_PROGRAMS.has(prog)) return "consume";
+  if (prog === "openssl") return args[1] === "dgst" ? "consume" : "leak";
+  if (prog === "gh") {
+    return (args[1] === "auth" && args[2] === "login") || (args[1] === "secret" && args[2] === "set") ? "consume" : "leak";
+  }
+  if (prog === "docker" || prog === "podman") {
+    return args[1] === "login" && args.indexOf("--password-stdin") !== -1 ? "consume" : "leak";
+  }
+  if (ENV_GREP_PROGRAMS.has(prog)) {
+    return args.some((a) => /^(?:-[A-Za-z]*[cq][A-Za-z]*|--count|--quiet|--silent)$/.test(a)) ? "consume" : "leak";
+  }
+  if (!BASH_PIPE_FILTERS.has(prog) || envStageHasFileRedirect(text, words, st)) return "leak";
+  return "filter";
+}
 function bashPipeKeepsValue(text, words, stages, s) {
   if (s < 0 || envStageHasFileRedirect(text, words, stages[s])) return false;
   for (let k = s + 1; k < stages.length; k += 1) {
@@ -5348,16 +5538,99 @@ function bashPipeKeepsValue(text, words, stages, s) {
     if (at === 0) return false;
     const gap = text.slice(words[at - 1].end, words[at].start).replace(DOCKER_GAP_REDIR_RE, "").replace(/\s+/g, "");
     if (gap !== "|" && gap !== "|&") return false;
-    const args = st.words.map((it) => String(it.w.value));
-    const prog = dockerBaseName(args[0]);
-    if (BASH_DIGEST_PROGRAMS.has(prog)) return true;
-    if (prog === "openssl") return args[1] === "dgst";
-    if (prog === "gh") return (args[1] === "auth" && args[2] === "login") || (args[1] === "secret" && args[2] === "set");
-    if (prog === "docker" || prog === "podman") return args[1] === "login" && args.indexOf("--password-stdin") !== -1;
-    if (ENV_GREP_PROGRAMS.has(prog)) {
-      return args.some((a) => /^(?:-[A-Za-z]*[cq][A-Za-z]*|--count|--quiet|--silent)$/.test(a));
+    const use = bashPipeStageUse(text, words, st);
+    if (use !== "filter") return use === "consume";
+  }
+  return false;
+}
+
+// #6035 : la sortie standard de l'etage s (lecture `gh auth token`) sort-elle
+// ailleurs que dans son tuyau ou dans le vide ? Trois sorties : un fichier
+// (`> fic`, `>> fic`), une duplication vers un autre flux (`1>&2`, `>&2`) et
+// la sortie d'erreur (`> /dev/stderr`). `2>&1`, `2>/dev/null` et `> /dev/null`
+// ne la sortent pas. Lu sur le texte de l'etage, mots masques sauf un chiffre
+// seul (celui de `2>`) : un `1>&2` cite est une chaine. `limit` borne l'etage
+// (la fermante d'une capture : `X=$(gh auth token) > fic` ecrit un fichier vide).
+function ghStageStdoutEscapes(text, words, stages, s, limit) {
+  const items = stages[s].words;
+  if (!items.length) return false;
+  const rawEnd = dockerStageRawEnd(text, words, stages, s);
+  const end = limit == null ? rawEnd : Math.min(rawEnd, limit);
+  let span = "";
+  let prev = items[0].w.start;
+  for (let i = 0; i < items.length && items[i].w.start < end; i += 1) {
+    const w = items[i].w;
+    if (w.start > prev) span += text.slice(prev, w.start);
+    const core = text.slice(w.start, Math.min(w.end, end));
+    span += /^\d+$/.test(core) ? core : " ".repeat(core.length);
+    prev = Math.max(prev, w.end);
+  }
+  if (end > prev) span += text.slice(prev, end);
+  let m;
+  const dup = /(\d*)>&\s*(\d+|-)/g;
+  while ((m = dup.exec(span)) !== null) {
+    if (m[1] === "" || m[1] === "1") {
+      if (m[2] !== "1" && m[2] !== "-") return true;
     }
-    if (!BASH_PIPE_FILTERS.has(prog) || envStageHasFileRedirect(text, words, st)) return false;
+  }
+  let file = false;
+  const re = /&>>?|\d*>>?/g;
+  while (!file && (m = re.exec(span)) !== null) {
+    if (span[m.index + m[0].length] === "&") continue;
+    const fd = /^\d+/.exec(m[0]);
+    file = fd === null || fd[0] === "1";
+  }
+  if (!file && !/>&\s*(?![\s\d-])/.test(span)) return false;
+  return !dockerStageDiscardsOutput(text, words, stages, s, items[0].w.start, end, true);
+}
+// Fermante de la capture qui contient le mot `idx`, lue dans les espaces ENTRE
+// les mots a partir de lui : `)` ferme la capture, `(` ouvre un niveau que sa
+// fermante referme. -1 hors capture.
+function bashCaptureCloseAfter(text, words, idx) {
+  let depth = 0;
+  let at = -1;
+  for (let i = idx; i < words.length && at === -1; i += 1) {
+    const gap = text.slice(words[i].end, i + 1 < words.length ? words[i + 1].start : text.length);
+    for (let k = 0; k < gap.length; k += 1) {
+      if (gap.charAt(k) === "(") depth += 1;
+      else if (gap.charAt(k) === ")" && depth === 0) { at = words[i].end + k; break; }
+      else if (gap.charAt(k) === ")") depth -= 1;
+    }
+  }
+  return at;
+}
+// #6035 : DANS une capture (`X=$(…)`, `"$(…)"`, accents graves), la sortie de
+// la lecture doit rester dans la capture : l'affectation la range, un tuyau vers
+// un programme qui la laisse sortir (`tee`, `cat`, un script) ou une
+// redirection de sa sortie standard la montre ou l'ecrit quand meme. Hors
+// capture, le jugement ordinaire la voit deja.
+function ghReadStageLeak(text, words, stages, s, limit) {
+  if (limit != null && limit < 0) limit = null;
+  if (ghStageStdoutEscapes(text, words, stages, s, limit)) return true;
+  for (let k = s + 1; k < stages.length; k += 1) {
+    const st = stages[k];
+    if (!st.words.length) return false;
+    const at = st.words[0].idx;
+    if (at === 0) return false;
+    if (limit != null && words[at].start >= limit) return false;
+    const gap = text.slice(words[at - 1].end, words[at].start).replace(DOCKER_GAP_REDIR_RE, "").replace(/\s+/g, "");
+    if (gap !== "|" && gap !== "|&") return false;
+    const use = bashPipeStageUse(text, words, st);
+    if (use !== "filter") return use === "leak";
+  }
+  return false;
+}
+function ghBodyLeak(body) {
+  const words = bashWords(body, null);
+  const stages = dockerStages(body, words);
+  for (let s = 0; s < stages.length; s += 1) {
+    const items = stages[s].words;
+    for (let t = 0; t < items.length; t += 1) {
+      if (!isGhProgram(items[t].w.value)) continue;
+      const read = ghTokenReadItems(items, t);
+      if (read !== "token" && read !== "status") continue;
+      if (bashCommandWord(words, items[t].idx) && ghReadStageLeak(body, words, stages, s)) return true;
+    }
   }
   return false;
 }
@@ -5421,7 +5694,7 @@ function bashMaskedReaderUse(words, masked, at) {
 // consomme quand la valeur se retrouve en position de commande.
 // Dans un corps de here-document (`masked`), la sortie arrive a son LECTEUR ;
 // dans une substitution citee, au mot qui la porte (bashUseAt).
-function bashEnvReadUse(text, words, stages, s, t, masked) {
+function bashEnvReadUse(text, words, stages, s, t, masked, stageHostOk) {
   const none = { displayed: false, names: [] };
   const item = stages[s].words[t];
   if (envStageStdoutDiscarded(text, words, stages, s) || bashPipeKeepsValue(text, words, stages, s)) return none;
@@ -5442,8 +5715,15 @@ function bashEnvReadUse(text, words, stages, s, t, masked) {
     if (bi >= 0 && bashPipeKeepsValue(body, bw, bs, envStageOfWord(bs, bi))) return none;
     return bashUseAt(text, words, stages, bodies, b.at, "direct");
   }
-  if (bashCaptureHost(text, words, item.idx) < 0) return { displayed: true, names: [] };
-  return bashValueUse(text, words, stages, item.idx, "direct");
+  const host = bashCaptureHost(text, words, item.idx);
+  if (host >= 0) return bashValueUse(text, words, stages, item.idx, "direct");
+  // gh derriere son enveloppe (`$(env -u GH_TOKEN gh auth token …)`, #6035) :
+  // gh est le programme de l'etage, sa sortie celle de l'etage -- le mot-hote
+  // de l'etage decide. Hors ce cas, une lecture qui n'ouvre pas sa
+  // substitution est relue sans son mot-hote : refusee.
+  const stageHost = stageHostOk ? bashStageCaptureHost(text, words, stages, s) : -1;
+  if (stageHost < 0) return { displayed: true, names: [] };
+  return bashValueUse(text, words, stages, stageHost, "direct", 0);
 }
 
 // La substitution CITEE est-elle une lecture NOMMEE seule ? La relaxation
@@ -5451,6 +5731,329 @@ function bashEnvReadUse(text, words, stages, s, t, masked) {
 // refuse, quelle que soit sa destination).
 function bashNestedIsNamedRead(body) {
   return /^\s*printenv\s+[^\s|;&<>()$`]+\s*$/i.test(body);
+}
+
+// #6035 : un programme qui affiche SA propre cle. `gh auth token` imprime le
+// jeton de connexion entier ; `gh auth status --show-token` (ou `-t`) l'imprime
+// avec le compte. Sans `token`, sans `--show-token`, gh masque le jeton : rien
+// a lire. La SOURCE manque a la garde (bashEnvReadUse et bashPipeKeepsValue
+// jugent deja l'emploi) : la lecture du jeton est tenue pour une lecture
+// NOMMEE sans nom tape -- refusee quand elle SORT, passee quand elle est
+// rangee (`X=$(gh auth token …)`), passee a un programme, comptee (`| wc -c`),
+// reduite a une empreinte (`| sha256sum`) ou jetee (`> /dev/null`).
+// Pre-filtre seul (les options globales de gh peuvent preceder `auth`) : la
+// position de commande et les mots qui suivent se lisent dans l'analyse
+// (ghAuthRead, bashNestedIsGhTokenRead).
+const GH_TOKEN_READ_RE = /\bgh(?:"|\b)(?:\.exe)?"?[ \t]+(?:-{1,2}[A-Za-z][\w-]*(?:[ \t]+[^\s|;&<>()$`]+)?[ \t]+)*auth[ \t]+(?:token\b|status\b)/i;
+const GH_TOKEN_STATUS_FLAGS = /(?:^|[ \t])(?:--show-token|-t)(?=$|[ \t])/i;
+
+// Valeur d'un mot sans sa paire de guillemets : `"gh"`, `"C:\…\gh.exe"` sont
+// le programme gh ; le mot de bashWords garde ses guillemets.
+function wordCore(value) {
+  const s = String(value == null ? "" : value);
+  return s.length >= 2 && s.charAt(0) === '"' && s.charAt(s.length - 1) === '"' ? s.slice(1, -1) : s;
+}
+
+// Le mot est-il le programme gh (`gh`, `gh.exe`, `"C:\…\gh.exe"`) ?
+function isGhProgram(value) {
+  const base = dockerBaseName(wordCore(value)).toLowerCase();
+  return base === "gh" || base === "gh.exe";
+}
+
+// Mots qui suivent le programme `gh` : quelle lecture ? Rend
+//   "token" : `gh auth token` imprime le jeton entier ;
+//   "status" : `gh auth status` ne l'imprime qu'avec `--show-token` (ou `-t`) ;
+//   "help" : `--help` / `-h` demandent l'aide -- aucun jeton ne sort ;
+//   null : toute autre sous-commande.
+// Les options globales de gh (`--hostname H`, `--repo R`, `-R R`) passent
+// avant la sous-commande.
+const GH_GLOBAL_OPTION_OPERAND = /^(?:--hostname|--repo|-R)$/;
+const GH_HELP_WORDS = new Set(["--help", "-h"]);
+// Apres la sous-commande, `-h` est la forme courte de `--hostname` dans `gh auth
+// token` comme dans `gh auth status` (gh 2.98 : `-h, --hostname string`).
+// Suivi d'un mot qui n'est pas une option, c'est un nom d'hote : `gh auth status
+// -h github.com --show-token` imprime le jeton. Seul `-h` seul, ou suivi d'une
+// option, demande l'aide.
+function ghIsHelpWord(words, k) {
+  const x = words[k];
+  if (!GH_HELP_WORDS.has(x)) return false;
+  return !(x === "-h" && k + 1 < words.length && !/^--?[A-Za-z]/.test(words[k + 1]));
+}
+function ghAuthRead(words) {
+  const w = (k) => (words[k] == null ? "" : String(words[k]).toLowerCase());
+  let j = 0;
+  while (/^--?[A-Za-z]/.test(w(j))) {
+    if (GH_HELP_WORDS.has(w(j))) return "help";
+    j += GH_GLOBAL_OPTION_OPERAND.test(w(j)) && j + 1 < words.length ? 2 : 1;
+  }
+  if (w(j) !== "auth") return null;
+  const what = w(j + 1);
+  if (what !== "token" && what !== "status") return null;
+  const rest = [];
+  for (let k = j + 2; k < words.length; k += 1) rest.push(w(k));
+  if (rest.some((x, i) => ghIsHelpWord(rest, i))) return "help";
+  if (what === "token") return "token";
+  return GH_TOKEN_STATUS_FLAGS.test(rest.join(" ")) ? "status" : null;
+}
+
+// Les mots qui suivent `gh` (etage, mot t) : une lecture du jeton ?
+function ghTokenReadItems(items, t) {
+  const words = [];
+  for (let j = t + 1; j < items.length; j += 1) words.push(wordCore(items[j].w.value));
+  return ghAuthRead(words);
+}
+
+// Redirections qui ne touchent que la sortie d'ERREUR d'un corps de
+// substitution (`2>/dev/null`, `2>&1`, `2>fic`) : la sortie standard -- celle
+// que reçoit le mot-hote -- ne bouge pas. Retirées, le corps se lit comme la
+// lecture nue (`"$(gh auth token -u X 2>/dev/null)"` : rangée, comme sans la
+// redirection).
+const BASH_FD2_REDIR_RE = /(?:^|[ \t])2>(?:[>&]?[^\s|;&<>()$`]+)(?=$|[ \t|&;\r\n])/g;
+function bashWithoutFd2Redirs(body) {
+  return body.replace(BASH_FD2_REDIR_RE, " ");
+}
+
+// Corps de substitution (`"$(gh auth token)"`, `` X=`gh auth token` ``), sans
+// operateur ni redirection de la sortie standard : une lecture du jeton -- le
+// mot-hote decide (range, passe, montre). Un corps qui porte un operateur
+// (`$(gh auth token | head -c 50)`) est relu comme une commande, par la
+// branche de relecture qui suit.
+// Les options de gh portent volontiers une expansion (`-u "$login"`, `-u $u`) :
+// un `$NOM` n'ouvre rien ; un `$(` ou un accent grave, si.
+function bashNestedIsGhTokenRead(body) {
+  const clean = bashWithoutFd2Redirs(body);
+  if (/[|;&<>()`]/.test(clean)) return false;
+  const tokens = clean.trim().split(/[ \t]+/).filter(Boolean);
+  if (!/^(?:[^ \t|;&<>()`]*[\\/])?"?gh(?:\.exe)?"?$/i.test(tokens[0] || "")) return false;
+  const kind = ghAuthRead(tokens.slice(1).map(wordCore));
+  return kind === "token" || kind === "status";
+}
+
+// Corps de substitution qui n'est pas la lecture nue mais dont une lecture du
+// jeton arrive quand meme a la sortie du corps -- une enveloppe la precede
+// (`$(env -u GH_TOKEN gh auth token …)`) ou une alternative la suit
+// (`$(gh auth token … || echo absent)`) : le mot-hote decide, comme pour la
+// lecture nue.
+// Faux des que la sortie de la lecture n'est PAS celle du corps : un TUYAU la
+// prend (`$(gh auth token | head -c 20)`, `| wc -c`) -- c'est alors la
+// relecture du corps qui en juge, avec les memes regles que pour
+// l'environnement ; un etage suivant la remplace (`;`, `&&`) ; une affectation
+// la range dans le corps (`$(GH_TOKEN=$(gh auth token) gh api …)`) -- la
+// relecture du corps y voit la lecture RANGEE.
+function bashNestedGhReadReaches(body) {
+  const bw = bashWords(body, null);
+  const bs = dockerStages(body, bw);
+  for (let s = 0; s < bs.length; s += 1) {
+    const items = bs[s].words;
+    for (let t = 0; t < items.length; t += 1) {
+      if (!isGhProgram(items[t].w.value)) continue;
+      const ghRead = ghTokenReadItems(items, t);
+      if (ghRead !== "token" && ghRead !== "status") continue;
+      if (bashCommandWord(bw, items[t].idx) !== true) continue;
+      const next = s + 1 < bs.length && bs[s + 1].words.length ? bs[s + 1].words[0].w : null;
+      const gap = next ? body.slice(items[items.length - 1].w.end, next.start).replace(DOCKER_GAP_REDIR_RE, "").replace(/\s+/g, "") : "";
+      // Une alternative (`||`) : la sortie du corps peut encore etre celle de la
+      // lecture -- le mot-hote decide.
+      if (gap.indexOf("||") !== -1) return true;
+      // Un TUYAU prend la sortie : la valeur est reduite (`| wc -c`) ou montree
+      // (`| head -c 20`) plus loin -- la relecture du corps en decide.
+      if (gap.indexOf("|") !== -1) continue;
+      // Un etage suivant remplace la sortie du corps (`;`, `&&`) : la lecture
+      // n'en est pas la sortie.
+      if (next) continue;
+      return true;
+    }
+  }
+  return false;
+}
+
+// gh : le jeton lu dans une substitution est range par l'AFFECTATION qui la
+// porte (`GH_TOKEN=$(gh auth token …)`). Trois corrections au suivi general,
+// pour cette source seulement :
+//   -- la valeur n'y est qu'une fois l'affectation finie (`at` : premier mot
+//      apres la substitution) ; un `$GH_TOKEN` employe DANS la substitution lit
+//      l'ancienne valeur ;
+//   -- une AFFECTATION qui suit la substitution (`X=$(…) Y=$X; echo "$Y"`) peut
+//      transporter la valeur qui vient d'etre rangee : le nom vit des
+//      l'affectation, sinon le suivi saute le transport vers le nom suivant ;
+//   -- quand l'affectation precede une commande GH (`GH_TOKEN=$(…) gh api …`) ou
+//      ferme seule le corps, la variable d'une substitution englobante
+//      (`out=$(GH_TOKEN=$(…) gh pr view …)`) recoit la sortie de cette
+//      commande, pas le jeton : elle n'est pas suivie. Un operateur dans le
+//      corps (`out=$(GH_TOKEN=$(…); echo "$GH_TOKEN")`), ou un programme autre
+//      que gh (`printenv X`, `set`, un interprete : ils peuvent imprimer le
+//      jeton), la laisse suivre.
+// `host` : le mot qui porte la substitution. Rend `use` tel quel hors ce cas
+// (puits, tuyau, lecture rangee par un `read`, nom range dans un sous-shell).
+function ghStoredUse(text, words, host, use) {
+  if (!use || use.displayed || !use.names || !use.names.length) return use;
+  const hw = words[host];
+  if (!hw || hw.quoted) return use;
+  const am = /^([A-Za-z_][A-Za-z0-9_]*)\+?=/.exec(hw.value);
+  if (!am || use.names[0] !== am[1]) return use;
+  const inWord = text.slice(hw.start, hw.end).lastIndexOf(")");
+  const close = inWord !== -1 ? hw.start + inWord : bashCloseParen(text, hw.end);
+  if (close === -1) return use;
+  let k = host + 1;
+  while (k < words.length && words[k].start < close) k += 1;
+  if (k >= words.length) return { displayed: false, names: [am[1]], at: hw.start };
+  if (!words[k].quoted && /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(words[k].value)) {
+    return { displayed: false, names: [am[1]], at: hw.start };
+  }
+  if (/[;|&]/.test(text.slice(close, words[k].start)) || !ghFollowsAssign(words, k)) {
+    return { displayed: false, names: use.names, at: words[k].start };
+  }
+  return { displayed: false, names: [am[1]], at: words[k].start };
+}
+
+// Le programme qui suit la substitution est-il gh, apres ses affectations, ses
+// enveloppes et leurs options (`timeout 60 gh api …`, `env X=1 gh …`) ? gh
+// n'imprime pas le jeton qu'il recoit ; tout autre programme le peut.
+function ghFollowsAssign(words, k) {
+  const last = Math.min(words.length, k + BASH_LOOKBACK_MAX);
+  for (let i = k; i < last; i += 1) {
+    const w = words[i];
+    if (w.quoted) return false;
+    const v = wordCore(w.value);
+    if (/^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(v)) continue;                     // une affectation
+    const low = v.toLowerCase();
+    if (BASH_WRAPPERS.has(low)) continue;                                    // une enveloppe
+    if (low.charAt(0) === "-" || /^\d+(?:\.\d+)?[smhd]?$/.test(v)) continue; // une option, une duree
+    return isGhProgram(v);
+  }
+  return false;
+}
+
+// #6035 : l'expansion (`at`..`end`) d'un nom qui porte un jeton lu par gh est-elle
+// la valeur d'un prefixe d'affectation du corps de substitution cite qui la
+// porte, corps d'UNE commande dont le programme est gh (`who="$(GH_TOKEN="$TOK"
+// gh api user --jq .login)"`) ? La variable qui recoit la sortie du corps recoit
+// celle de gh, pas le jeton : elle n'est pas suivie. Le transport reste suivi
+// des qu'un operateur ouvre une seconde commande dans le corps (`; echo
+// "$GH_TOKEN"`), que le programme n'est pas gh ou qu'il peut remettre un jeton
+// (`gh auth …`, `gh extension …` : leur sortie est celle d'une lecture), ou
+// qu'un filtre jq y lit l'environnement (`$ENV`, `env`).
+function ghUseFeedsGh(text, bodies, at, end) {
+  const b = bashInnermostBody(bodies, at);
+  if (!b) return false;
+  const body = text.slice(b.start, b.end);
+  const bw = bashWords(body, null);
+  const bs = dockerStages(body, bw);
+  if (bs.length !== 1) return false;
+  const from = at - b.start;
+  const to = end - b.start;
+  for (let k = 0; k < bw.length; k += 1) {
+    const w = bw[k];
+    const v = wordCore(w.value);
+    if (w.quoted || !/^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(v)) return false;
+    if (from < w.start + v.indexOf("=") + 1 || to > w.end) continue;   // une autre affectation
+    // Le programme gh apres les enveloppes et leurs options (`timeout 60 gh …`).
+    let g = -1;
+    for (let i = k + 1; i < bw.length; i += 1) {
+      const x = bw[i];
+      const xv = wordCore(x.value);
+      if (x.quoted) break;
+      if (BASH_WRAPPERS.has(xv.toLowerCase())) continue;
+      if (xv.charAt(0) === "-" || /^\d+(?:\.\d+)?[smhd]?$/.test(xv)) continue;
+      if (isGhProgram(xv)) g = i;
+      break;
+    }
+    if (g < 0) return false;
+    const t = bs[0].words.findIndex((it) => it.idx === g);
+    if (t < 0) return false;
+    const args = bs[0].words.slice(t + 1).map((it) => wordCore(it.w.value).toLowerCase());
+    let j = 0;
+    while (j < args.length && /^--?[A-Za-z]/.test(args[j])) {
+      j += GH_GLOBAL_OPTION_OPERAND.test(args[j]) && j + 1 < args.length ? 2 : 1;
+    }
+    const sub = j < args.length ? args[j] : "";
+    if (!sub || sub === "extension" || sub.slice(0, 4) === "auth") return false;
+    return !args.some((a) => /\$ENV|\benv\b/i.test(a));
+  }
+  return false;
+}
+
+// Le nom de l'affectation qui ENGLOBE la commande ouverte par l'affectation
+// d'index `storeIdx` (`out=$(time X=$(…))`) : l'hote de la capture qui ouvre
+// son etage. Vide hors capture englobante.
+function ghOuterAssignNames(work, words, stages, storeIdx) {
+  for (let s = 0; s < stages.length; s += 1) {
+    const ws = stages[s].words;
+    if (!ws.length || ws[0].idx > storeIdx || ws[ws.length - 1].idx < storeIdx) continue;
+    const oh = bashStageCaptureHost(work, words, stages, s);
+    const ow = oh >= 0 ? words[oh] : null;
+    const om = ow && !ow.quoted ? /^([A-Za-z_][A-Za-z0-9_]*\+)?=\$$/.exec(ow.value) : null;
+    return om ? [om[1]] : [];
+  }
+  return [];
+}
+
+// gh : l'AFFECTATION qui ouvre une substitution range la sortie de cette
+// substitution dans sa variable. Une lecture du jeton qui arrive a la sortie
+// d'un tel corps est donc rangee, meme quand le mot-hote ne la lit pas ainsi :
+// une substitution englobante non quotee (`echo $s $(GH_TOKEN=$(gh auth token …)
+// gh api …)`), une alternative (`X=$(a || gh auth token)`), un corps a plusieurs
+// commandes (`X=$(a; gh auth token)`), un `time` devant l'affectation.
+// Conditions : l'affectation OUVRE son etage (seuls `time`, `export`, `if`,
+// `while`… peuvent la preceder) et le corps ne contient ni tuyau ni
+// redirection de la sortie standard -- un `| head -c 20` ou un `> fichier`
+// remet la decision au mot-hote, qui refuse.
+const GH_ASSIGN_LEADS = ["time", "!", "if", "then", "elif", "else", "while", "until", "do", "export", "local", "declare", "typeset", "readonly"];
+
+// Le mot-hote est-il l'affectation qui ouvre son etage ? Rend le nom de la
+// variable, ou null (une affectation qui n'ouvre pas l'etage -- `echo X=$(…)` --
+// n'en est pas une : sa valeur sort avec la commande).
+function ghHeadAssignName(words, stage, host) {
+  const hw = words[host];
+  if (!hw || hw.quoted || !stage) return null;
+  const am = /^([A-Za-z_][A-Za-z0-9_]*)\+?=\$$/.exec(hw.value);
+  if (!am) return null;
+  for (const it of stage.words) {
+    if (it.idx === host) return am[1];
+    if (it.w.quoted || GH_ASSIGN_LEADS.indexOf(wordCore(it.w.value)) === -1) return null;
+  }
+  return null;
+}
+
+// Le corps de la substitution ouverte par le mot-hote : ni tuyau ni redirection
+// de la sortie standard (la redirection d'ERREUR ne compte pas : elle ne
+// touche pas la sortie capturee).
+function ghAssignBodyClean(work, words, host) {
+  const hw = words[host];
+  if (!hw || work.charAt(hw.end) !== "(") return false;
+  const close = bashCloseParen(work, hw.end);
+  if (close === -1) return false;
+  // `||` et `&&` enchainent : la sortie de la liste reste dans la capture ; un tube seul peut la sortir.
+  return !/[|<>]/.test(bashWithoutFd2Redirs(work.slice(hw.end + 1, close)).replace(/\|\|/g, " "));
+}
+
+// L'etage qui porte le mot d'index `idx`.
+function stageOfWord(stages, idx) {
+  for (const st of stages) {
+    for (const it of st.words) if (it.idx === idx) return st;
+  }
+  return null;
+}
+
+// L'affectation qui range la lecture : le mot-hote de l'etage, sinon une
+// affectation d'un etage anterieur dont la substitution englobe la lecture
+// (`X=$(a || gh auth token)`).
+function ghHeadAssignStore(work, words, stages, s, items, host) {
+  const read = items[items.length - 1].w;
+  const from = host >= 0 ? host : items[0].idx;
+  for (let j = from; j >= 0; j -= 1) {
+    const hw = words[j];
+    if (!hw || hw.quoted) continue;
+    if (!/^[A-Za-z_][A-Za-z0-9_]*\+?=\$$/.test(hw.value)) continue;
+    if (work.charAt(hw.end) !== "(") continue;
+    const name = ghHeadAssignName(words, stageOfWord(stages, j), j);
+    if (!name) continue;
+    const close = bashCloseParen(work, hw.end);
+    if (close < read.end) continue;               // la substitution ne l'englobe pas
+    if (!ghAssignBodyClean(work, words, j)) continue;
+    return { idx: j, name: name };
+  }
+  return null;
 }
 
 // La valeur lue dans une substitution citee (`"$(printenv NOM)"`) : le mot
@@ -5870,6 +6473,9 @@ function bashSingleQuoted(text, from, at) {
 function bashStoredSweep(text, words, stages, stores, masked) {
   const live = new Map();
   const storeAt = new Map();
+  // #6035 : noms vivants dont la valeur vient d'une lecture de jeton par gh
+  // (`stores[].gh`) ; hors d'eux, le suivi general ne change pas.
+  const ghLive = new Set();
   for (const s of stores) {
     if (s.at < 0) { live.set(s.name, s.at); continue; }   // l'environnement du processus
     if (!storeAt.has(s.at)) storeAt.set(s.at, []);
@@ -5920,25 +6526,48 @@ function bashStoredSweep(text, words, stages, stores, masked) {
     if (!comment && !w.quoted && w.value.charAt(0) === "#") { comment = true; continue; }
     if (comment) continue;
     const here = storeAt.get(w.start);
-    if (here) for (const s of here) if (!live.has(s.name)) live.set(s.name, s.at);
+    if (here) for (const s of here) {
+      if (live.has(s.name)) continue;
+      live.set(s.name, s.at);
+      if (s.gh) ghLive.add(s.name);   // #6035 : la valeur vient d'une lecture de jeton par gh
+    }
     const am = w.quoted ? null : /^([A-Za-z_][A-Za-z0-9_]*)(\+?=)/.exec(w.value);
     if (am && bashIsAssignmentWord(words, i)) {
       // Une affectation n'affiche rien ; elle transporte la valeur ou la remplace.
       let carries = am[2] === "+=" && live.has(am[1]);
+      let fromGh = carries && ghLive.has(am[1]);
       for (const u of bashUsesIn(text, w.start + am[0].length, w.end)) {
         if (!bashUseCarries(u) || bashSingleQuoted(text, w.start, u.at)) continue;
         const src = live.get(u.name);
-        if (src !== undefined && src < u.at) { carries = true; break; }
+        if (src === undefined || src >= u.at) continue;
+        // #6035 : passee a gh par le prefixe d'affectation du corps, la valeur
+        // ne se transporte pas dans la variable de l'affectation.
+        if (ghLive.has(u.name)) {
+          if (bodies === null) bodies = bashQuotedBodies(text);
+          if (ghUseFeedsGh(text, bodies, u.at, u.end)) continue;
+        }
+        carries = true;
+        fromGh = ghLive.has(u.name);
+        break;
       }
       if (!here) {
-        if (carries) live.set(am[1], w.start);
-        else live.delete(am[1]);
+        if (carries) {
+          live.set(am[1], w.start);
+          if (fromGh) ghLive.add(am[1]);
+          else ghLive.delete(am[1]);
+        } else {
+          live.delete(am[1]);
+          ghLive.delete(am[1]);
+        }
       }
       continue;
     }
     if (!w.quoted && w.value === "unset" && bashConsumerIndex(words, i) === i) {
       for (let j = i + 1; j < words.length && !words[j].cmdPos; j += 1) {
-        if (!words[j].quoted && /^[A-Za-z_][A-Za-z0-9_]*$/.test(words[j].value)) live.delete(words[j].value);
+        if (!words[j].quoted && /^[A-Za-z_][A-Za-z0-9_]*$/.test(words[j].value)) {
+          live.delete(words[j].value);
+          ghLive.delete(words[j].value);
+        }
       }
       continue;
     }
@@ -5949,7 +6578,10 @@ function bashStoredSweep(text, words, stages, stores, masked) {
       for (let j = i + 1; j < words.length && !words[j].cmdPos && !(loop && j > i + 1); j += 1) {
         const name = words[j].value;
         if (words[j].quoted || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) continue;
-        if (!here || !here.some((s) => s.name === name)) live.delete(name);
+        if (!here || !here.some((s) => s.name === name)) {
+          live.delete(name);
+          ghLive.delete(name);
+        }
       }
       continue;
     }
@@ -6354,6 +6986,52 @@ function hostEnvStageScan(text, tool, info) {
       // `E=/usr/bin/env` est une AFFECTATION (corpus T-029), pas le programme.
       if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(items[t].w.value)) continue;
       const base = dockerBaseName(items[t].w.value);
+      // Sous l'outil PowerShell, la lecture du jeton est jugee par scanPsEnvText
+      // (projection sur `$env:GH_TOKEN`) : la syntaxe lue ici est celle de bash.
+      if (tool === "Bash" && isGhProgram(items[t].w.value)) {
+        // #6035 : `gh auth token` / `gh auth status --show-token` -- le jeton
+        // sort sur la sortie standard de l'etage, comme `printenv <secret>`.
+        // LIRE n'est pas AFFICHER : rangee, passee a un programme, comptee,
+        // reduite a une empreinte ou jetee, la valeur passe. `--help` demande
+        // l'aide : aucun jeton ne sort, comme `printenv --help`.
+        const ghRead = ghTokenReadItems(items, t);
+        if (ghRead !== "token" && ghRead !== "status") continue;
+        const posGh = bashCommandWord(words, items[t].idx);
+        if (posGh === "doubt") { out.doubtful = true; continue; }
+        if (!posGh) continue;
+        const hostGh = bashCaptureHost(work, words, items[t].idx);
+        let useGh = bashEnvReadUse(work, words, stages, s, t, info.masked, true);
+        let hostUse = hostGh >= 0 ? hostGh : bashStageCaptureHost(work, words, stages, s);
+        if (useGh.displayed) {
+          // #6035 : l'affectation qui ouvre la substitution range la lecture.
+          const store = ghHeadAssignStore(work, words, stages, s, items, hostGh);
+          if (store) {
+            hostUse = store.idx;
+            useGh = {
+              displayed: false,
+              names: [store.name].concat(ghOuterAssignNames(work, words, stages, store.idx)),
+              at: words[store.idx].start,
+            };
+          }
+        }
+        useGh = ghStoredUse(work, words, hostUse, useGh);
+        if (!useGh.displayed) {
+          // #6035 : rangee, oui -- mais la sortie de la lecture doit rester DANS
+          // la capture : `X=$(gh auth token 1>&2)` l'affiche, `X=$(gh auth token |
+          // tee fic)` l'ecrit, l'affectation n'en range qu'une copie. Capture
+          // non fermee dans le texte : le shell n'execute rien (fin inattendue)
+          // -- la fermeture, hors du texte, ne se lit pas.
+          const close = bashCaptureCloseAfter(work, words, items[t].idx);
+          if (close >= 0 && ghReadStageLeak(work, words, stages, s, close)) {
+            out.hit = envHit("gh-token");
+            return out;
+          }
+          for (const v of useGh.names || []) out.stores.push({ name: v, at: useGh.at, gh: true });
+          continue;
+        }
+        out.hit = envHit("gh-token");
+        return out;
+      }
       if (base !== "env" && base !== "printenv") continue;
       const pos = bashCommandWord(words, items[t].idx);
       if (pos === "doubt") { out.doubtful = true; continue; }
@@ -6454,7 +7132,7 @@ function bashEnvironmentReads(text) {
 
 function scanHostEnvProgram(text, tool, d) {
   const reads = tool === "Bash" && !(d || 0) && !bashStoredBusy ? bashEnvironmentReads(text) : [];
-  const info = reads.length || HOST_ENV_WORD_RE.test(text) ? bashWorkInfo(text) : null;
+  const info = reads.length || HOST_ENV_WORD_RE.test(text) || GH_TOKEN_READ_RE.test(text) ? bashWorkInfo(text) : null;
   const own = hostEnvStageScan(text, tool, info);
   for (const r of reads) own.stores.push(r);
   if (own.hit) return { hit: own.hit, doubtful: false };
@@ -6476,7 +7154,41 @@ function scanHostEnvProgram(text, tool, d) {
       cursor = at === -1 ? cursor : at + nested[k].length;
     }
     for (let k = 0; k < nested.length; k += 1) {
-      if (!nested[k] || !/(?:env|printenv)/i.test(nested[k])) continue;
+      if (!nested[k] || !(/(?:env|printenv)/i.test(nested[k]) || GH_TOKEN_READ_RE.test(nested[k]))) continue;
+      // #6035 : `$(gh auth token …)`, lecture d'un jeton sans nom de variable
+      // (corps sans operateur, ou dont la lecture atteint la sortie du corps) ;
+      // le mot-hote decide (range, passe, montre).
+      if (bashNestedIsGhTokenRead(nested[k]) || bashNestedGhReadReaches(nested[k])) {
+        const openGh = nestedAt[k] - (work[nestedAt[k] - 1] === "(" ? 2 : 1);
+        const hostGh = bashWordAt(words, Math.max(0, openGh));
+        let useGh = bashNestedUse(work, words, stages, nested[k], nestedAt[k], info.masked);
+        if (useGh.displayed && hostGh >= 0) {
+          // #6035 : l'affectation qui ouvre la substitution range la lecture
+          // (`X=$(cd /d/x && gh auth token)` : le mot-hote ne lit pas la
+          // substitution comme une lecture nue).
+          const hw = words[hostGh];
+          const name = ghHeadAssignName(words, stageOfWord(stages, hostGh), hostGh);
+          if (name && work.charAt(hw.end) === "(" &&
+              bashCloseParen(work, hw.end) >= nestedAt[k] + nested[k].length &&
+              ghAssignBodyClean(work, words, hostGh)) {
+            useGh = {
+              displayed: false,
+              names: [name].concat(ghOuterAssignNames(work, words, stages, hostGh)),
+              at: hw.start,
+            };
+          }
+        }
+        useGh = ghStoredUse(work, words, hostGh, useGh);
+        if (!useGh.displayed) {
+          // #6035 : rangee, oui -- mais la sortie de la lecture doit rester DANS
+          // la capture : `X=$(gh auth token 1>&2)` l'affiche, `X=$(gh auth token |
+          // tee fic)` l'ecrit, l'affectation n'en range qu'une copie.
+          if (ghBodyLeak(nested[k])) return { hit: envHit("gh-token"), doubtful: false };
+          for (const v of useGh.names || []) stores.push({ name: v, at: useGh.at, gh: true });
+          continue;
+        }
+        return { hit: envHit("gh-token"), doubtful: false };
+      }
       // LIRE n'est pas AFFICHER (revue ai-01 du 31/12, point 4) : une lecture
       // NOMMEE (`"$(printenv NOM)"`) rangee ou passee a un programme passe.
       if (bashNestedIsNamedRead(nested[k])) {
@@ -11823,6 +12535,9 @@ function publicName(hit) {
       return "l'environnement du processus (Env:, env, printenv)";
     case "env-named":
       return "variable d'environnement au nom ressemblant a un secret";
+    // #6035 : le programme et sa sous-commande, jamais le compte ni le jeton.
+    case "gh-token":
+      return "jeton de connexion de gh (gh auth token)";
     default:
       return "fichier de cles";
   }
@@ -11841,6 +12556,8 @@ function blockMessage(hit) {
       ? "lecture de"
       : hit.kind === "dynamic-operand"
       ? "verbe d'affichage"
+      : hit.kind === "gh-token"
+      ? "lecture du"
       : hit.kind === "env-named"
       ? "lecture de"
       : "verbe d'affichage sur";
@@ -11859,6 +12576,22 @@ function blockMessage(hit) {
     } else {
       lines.push("  docker exec <conteneur> sh -c '[ -n \"${VAR+x}\" ] && echo definie || echo absente'   # une presence, sans valeur");
     }
+    return lines.join("\n") + "\n";
+  }
+  // #6035 : formes sures de gh — une presence, un compte ; jamais le jeton,
+  // jamais le compte tape.
+  if (hit.kind === "gh-token") {
+    lines.push("A la place :");
+    if (hit.tool === "PowerShell") {
+      lines.push("  if ((gh auth token --user <compte>).Length -gt 20) { \"present\" } else { \"absent\" }   # une presence, sans le jeton");
+      lines.push("  gh auth status                                                  # le compte et son etat ; gh y masque le jeton");
+      lines.push("Le ranger (`$t = gh auth token --user <compte>`), le passer a un programme (`$env:GH_TOKEN = gh auth token --user <compte>; gh api …`) ou le jeter (`| Out-Null`) n'est pas refuse.");
+      return lines.join("\n") + "\n";
+    }
+    lines.push("  gh auth token --user <compte> | wc -c      # une presence et une longueur, sans le jeton");
+    lines.push("  gh auth status                             # le compte et son etat ; gh y masque le jeton");
+    lines.push("Le ranger (`X=$(gh auth token …)`), le passer a un programme, le compter (`| wc -c`), le reduire a une empreinte (`| sha256sum`) ou le jeter (`> /dev/null`) n'est pas refuse.");
+    lines.push("Il reste refuse quand la valeur sort de la variable : vers l'ecran (`X=$(gh auth token 1>&2)`), vers un fichier (`X=$(gh auth token | tee fic)`), ou par un tuyau qui la laisse passer (`gh auth token | tee /dev/tty`).");
     return lines.join("\n") + "\n";
   }
   // #5912 : formes permises de l'environnement -- les noms seuls, ou une
