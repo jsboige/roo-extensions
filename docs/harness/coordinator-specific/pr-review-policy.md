@@ -363,9 +363,17 @@ The block this replaces (dated 2026-03-30) listed 0 required reviews, a required
 
 # Force merge despite skipped checklist items (not recommended)
 .\scripts\github\pr-review-and-merge.ps1 -PrNumber 789 -Force
+
+# No keyboard (cron, scheduled session): the written review is posted as the approval (#6071)
+.\scripts\github\pr-review-and-merge.ps1 -PrNumber 789 -HeadSha <40 characters> -ReviewFile review-789.md
 ```
 
-**The script:**
+**With `-ReviewFile`** nothing is asked and nothing is skipped: the sk-agent review and the reading of the
+diff are done before, by the reviewer. The script refuses, with its own exit code and before any write, a
+head that moved, any check that is red, pending or unreadable, a restricted label, a PR that closes an
+issue, and a path under a size cap. The codes and the switches are in the header of the script.
+
+**Without `-ReviewFile`, the script:**
 1. Fetches PR details and CI status
 2. Blocks if CI failed (unless -Force)
 3. Runs sk-agent code-review for PRs >50 LOC
