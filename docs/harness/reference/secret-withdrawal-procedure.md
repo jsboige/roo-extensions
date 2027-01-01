@@ -1,6 +1,6 @@
 # Procédure de retrait d'un secret publié sur un dashboard RooSync
 
-**Version:** 1.1.0
+**Version:** 1.3.0
 **Origine:** #3584 — fuite du 11/09/2026 (clé embeddings, 64 hex nus, publiée sur le dashboard global à 09:48Z)
 **Portée:** tout siège découvrant un secret publié sur un dashboard (`global`/`machine`/`workspace`) ou dans un DM RooSync.
 
@@ -242,7 +242,52 @@ détection, elle, reste celle des deux détecteurs ci-dessus).
 
 ---
 
+## 7. Livrer une clé d'un siège à un autre (#6040)
+
+Une clé passe par une **pièce jointe** d'un message RooSync, jamais par le corps du message, un
+dashboard ou GitHub.
+
+**Expéditeur**
+
+1. Écrire la valeur dans un fichier dont le **nom annonce une clé** : `qdrant-api-key.txt`, `hub.env`,
+   `service-token.txt`. Le nom est le seul critère : une clé dans `note.txt` n'est pas protégée.
+   Y mettre la valeur seule, **sans retour à la ligne** : l'empreinte rendue au destinataire est celle du
+   fichier entier.
+2. L'envoyer à la lane qui en a besoin, et à elle seule :
+
+   ```
+   roosync_messages(action: "send", to: "<machine>:<workspace>", subject: "…",
+     body: "<service, usage, empreinte sha256 — jamais la valeur>",
+     attachments: [{ path: "…/qdrant-api-key.txt" }])
+   ```
+
+   La pièce vit **7 jours**, puis le message et la pièce sont détruits, même archivés. Plus court :
+   `destruct_after: "1d"`. Ne pas demander `auto_destruct` : il est ignoré pour une pièce de clé, car le
+   message est marqué lu avant que la pièce soit récupérée.
+3. Supprimer le fichier temporaire.
+
+**Destinataire**
+
+1. La récupérer vers un fichier ; sans `targetPath`, l'appel est refusé et rien ne s'affiche :
+
+   ```
+   roosync_messages(action: "attachments_get", uuid: "…", targetPath: "<dossier ignoré par git>/…")
+   ```
+
+2. Comparer l'empreinte rendue (12 caractères) au début de celle du message, ranger la valeur dans le fichier d'environnement du
+   service, puis supprimer le fichier récupéré. Sous Windows il hérite des droits de son dossier.
+3. Répondre « installée », avec l'empreinte, puis retirer la pièce sans attendre les sept jours :
+   `attachments_delete` efface la copie du store et celle du partage.
+
+**Serveur `roo-state-manager` d'avant le 01/01/2027** (sans jsboige-mcp-servers#2581) : ni durée de vie, ni
+refus d'affichage. Passer quand même `targetPath`, et retirer la pièce par `attachments_delete` après
+réception.
+
+---
+
 **Amendements:**
+- **1.3.0** (01/01/2027, #6040) — section §7 ajoutée : livrer une clé d'un siège à un autre (pièce au nom
+  parlant, vie de 7 jours, récupération par `targetPath`).
 - **1.2.3** (29/12/2026, #5917) — inventaire §1 ligne 12 (traces locales) : l'organe de caviardage couvre désormais l'**essai à blanc sur copie** (`--rehearse`), la **sauvegarde vérifiée** avant la première écriture (`--backup-dir`, avec retablissement d'un fichier dont la relecture laisse une occurrence) et les **formes échappées d'un JSON** (guillemet, barre oblique inverse, accent). Le périmètre reste **le masquage sur place** : aucun enregistrement, message ni fichier n'est retiré — une ligne de transcript retirée briserait la chaîne de la conversation (purge de transcripts = autre décision).
 - **1.2.2** (07/12/2026, #5156) — inventaire §1 ligne 12 (traces locales) et §6.3 ligne 6 :
   organe de caviardage local `scripts/security/redact-local-traces.py` (décision user du
