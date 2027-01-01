@@ -1464,8 +1464,11 @@ def check_side_dir(raw_dir, targets, what):
             raise ConfigError(f"{what} : {side} chevauche une cible ({target})")
     if inside_git_dir(side) or inside_bare_repo(side):
         raise ConfigError(f"{what} : {side} est a l'interieur d'un depot git — interdit")
+    # `git -C` echoue sur un dossier absent, et le refus accusait git : le premier
+    # parent existant repond pour le meme depot.
+    existing = next((p for p in (side, *side.parents) if p.exists()), side)
     try:
-        top = git_toplevel(side)
+        top = git_toplevel(existing)
     except GitUnavailable:
         raise ConfigError(f"{what} : git indisponible — impossible de verifier que {side} "
                           "est hors dossier de travail")
