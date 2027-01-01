@@ -16,6 +16,8 @@ spec.loader.exec_module(scan)
 
 HEX32 = "7f3a9c5e" * 4
 HEX64 = "7f3a9c5e" * 8
+MIXED32 = HEX32[:16].upper() + HEX32[16:]  # letters in both cases
+MIXED64 = MIXED32 * 2
 UUID = "7f3a9c5e-7f3a-9c5e-7f3a-" + "9c5e7f3a" + "9c5e"
 OPAQUE = "Qm7Zp2Lw9" + "Tr4Vn6Ks8Hd3Bf5"
 SAMPLE_LIKE = "Qm71234" + "Zp2Lw9Tr4"
@@ -50,8 +52,8 @@ class LookTests(unittest.TestCase):
                     self.assertEqual(names(f"seen here: {sample} today"), [("SHAPE", name)])
 
     def test_bare_hex_and_uuid_need_a_secret_word_just_before(self):
-        for value, name in ((HEX32, "hex"), (HEX32.upper(), "hex"), (HEX64, "hex"),
-                            (HEX64.upper(), "hex"), (UUID, "uuid")):
+        for value, name in ((HEX32, "hex"), (HEX32.upper(), "hex"), (MIXED32, "hex"), (HEX64, "hex"),
+                            (HEX64.upper(), "hex"), (MIXED64, "hex"), (UUID, "uuid")):
             with self.subTest(name=name, length=len(value)):
                 self.assertEqual(names(f"API_KEY={value}"), [("SHAPE", name)])
                 self.assertEqual(names(f"la clé : {value}"), [("SHAPE", name)])

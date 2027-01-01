@@ -63,7 +63,7 @@ SHAPES = (
     ("connection password", re.compile(
         r"\b(?:postgres(?:ql)?|redis|mongodb(?:\+srv)?|mysql|amqps?)://[^\s:/@]{0,60}:([^\s@/]{6,100})@"),
      False),
-    ("hex", re.compile(r"\b(?:[0-9a-f]{64}|[0-9A-F]{64}|[0-9a-f]{32}|[0-9A-F]{32})\b(?!\.)"), True),
+    ("hex", re.compile(r"\b(?:[0-9a-fA-F]{64}|[0-9a-fA-F]{32})\b(?!\.)"), True),
     ("uuid", re.compile(r"\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b"), True),
 )
 
