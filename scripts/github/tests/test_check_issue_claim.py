@@ -1578,6 +1578,22 @@ class TestMainVolet(unittest.TestCase):
     def _issue(self, comments, state="OPEN"):
         return {"number": 2766, "state": state, "comments": comments}
 
+    def test_own_whole_and_scoped_claims_are_both_rendered(self):
+        issue = self._issue([
+            comment("[CLAIMED] myia-po-2023:roo-extensions -- whole", T0),
+            comment("[CLAIMED] myia-po-2023:roo-extensions volet:runner -- part",
+                    T0 + timedelta(minutes=5)),
+        ])
+        out = io.StringIO()
+        with patch("check_issue_claim.fetch_issue", return_value=issue), \
+             patch("check_issue_claim.now_utc", return_value=T0 + timedelta(hours=1)), \
+             contextlib.redirect_stdout(out):
+            rc = main(["2766", "--repo", DEFAULT_REPO, "--agent",
+                       "myia-po-2023:roo-extensions", "--volet", "runner"])
+        self.assertEqual(rc, 0)
+        self.assertIn("#2766 by myia-po-2023:roo-extensions", out.getvalue())
+        self.assertIn("#2766#runner by myia-po-2023:roo-extensions", out.getvalue())
+
     def test_the_5109_repro_disjoint_volet_is_free(self):
         # po-2027 holds pt2; po-2023's pt7 check must not be blocked.
         issue = self._issue(

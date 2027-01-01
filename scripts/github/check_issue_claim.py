@@ -1176,7 +1176,8 @@ def main(argv=None) -> int:
         # (whole-issue claims have no volet key).
         state = reduce_scoped_claims(issue.get("comments", []))
         active = sorted(
-            (l, v) for (l, v), e in state.items() if e["state"] == "active"
+            ((l, v) for (l, v), e in state.items() if e["state"] == "active"),
+            key=lambda claim: (claim[0] or "", claim[1] or ""),
         )
         rendered = ", ".join(
             f"#{args.issue}" + (f"#{v}" if v else "")
