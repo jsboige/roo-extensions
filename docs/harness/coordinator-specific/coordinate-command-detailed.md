@@ -357,6 +357,14 @@ review_pr(repo: "OWNER/REPO", pr_number: N, tier: 1)
 #    CI (X/X pass), verdict APPROVE, verifications no-complaisance (items concrets, resume de
 #    l'audit du diff), et pourquoi une autre identite approuve (auteur = identite du coordinateur).
 
+# 4 et 5, voie normale depuis le 01/01/2027 (#6071) : un seul script, sans clavier. Il lit la tete, les
+#    checks, les labels, les issues fermees et les chemins sous plafond, approuve sous l'identite qui n'est
+#    pas l'auteur, relit l'approbation, fusionne la tete epinglee et garde le titre et la ligne Lane:.
+#    Un controle illisible est un refus. Codes 2 a 10 et interrupteurs : en-tete du script.
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/github/pr-review-and-merge.ps1 -PrNumber N \
+  -Repo OWNER/REPO -HeadSha <SHA 40 car.> -ReviewFile "$TEMP/review-N.md" [-DryRun] < /dev/null
+
+# --- A la main, seulement si le script est en panne (le dire sur la PR) ---
 # 4. Review APPROVE sous l'identite OWNER — bascule, garde et action dans LA MEME commande (#3032)
 gh auth switch --user jsboige \
   && [ "$(gh api user --jq .login)" = "jsboige" ] \

@@ -280,13 +280,14 @@ l'exécute** ; `scripts/scheduling/gh-worker-guard/` en empêche le Worker plani
 `src/services/synthesis/` et `src/services/narrative/`.
 
 ```bash
-# corps de review dans un fichier : verdict, CI, vérifications concrètes, pourquoi une autre identité approuve
-bash scripts/github/gh-as.sh jsboige pr review N --repo OWNER/REPO --approve --body-file "$TEMP/review-N.md"
-bash scripts/github/gh-as.sh myia-ai-01 pr merge N --repo OWNER/REPO --squash --delete-branch --match-head-commit <SHA 40 car.>
+# review-N.md : verdict, CI, vérifications concrètes, pourquoi une autre identité approuve
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/github/pr-review-and-merge.ps1 -PrNumber N \
+  -Repo OWNER/REPO -HeadSha <SHA 40 car.> -ReviewFile "$TEMP/review-N.md" -DryRun < /dev/null
 ```
 
-PR de `jsboige` : la première commande passe sous `myia-ai-01`. Jamais deux de ces blocs en parallèle
-([`gh-identity-concurrency.md`](../../docs/harness/reference/gh-identity-concurrency.md)).
+Puis la même sans `-DryRun` : l'identité qui n'est pas l'auteur approuve, seule la tête relue est
+fusionnée, tout check illisible est un refus (codes : en-tête du script ; à la main : détail). Jamais deux
+de ces blocs en parallèle.
 
 **RED FLAGS (STOP immédiat)** : `sk-`, `ghp_`, `gho_`, `Bearer `, `BEGIN RSA PRIVATE` dans le diff ·
 `.github/CODEOWNERS`, `.github/workflows/`, protection de branche · `.claude/rules/security.md`,
