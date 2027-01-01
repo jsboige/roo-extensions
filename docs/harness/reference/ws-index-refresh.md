@@ -47,11 +47,11 @@ WS_INDEX_REFRESH_POLL_SECONDS=120
 
 Le point de cache de chaque fichier de code ou notebook porte le nom du découpage (`CODE_CHUNKER`, `NOTEBOOK_CHUNKER`). Quand ce nom change, les fichiers inchangés sont redécoupés d'eux-mêmes, **après** les fichiers modifiés ; un notebook jamais indexé prend la même file lente :
 
-- au plus **1 000 blocs par passe**, pour qu'un commit n'attende pas derrière la reprise ;
-- une pause de **trois fois la durée du lot** après chaque lot : le service d'embedding reste libre les trois quarts du temps, parce que toutes les recherches de la flotte l'utilisent (une recherche abandonne après 6 s ; trois écrivains en parallèle la font échouer, mesuré le 01/01/2027) ;
+- au plus **2 000 blocs par passe** (environ cinq minutes), pour qu'un commit n'attende pas derrière la reprise ;
+- des lots de **8 blocs** et, après chacun, une pause **égale à sa durée** : toutes les recherches de la flotte utilisent ce service d'embedding, et une recherche attend le lot qui la précède. Un bloc coûte environ 50 ms, quelle que soit la taille du lot : 32 blocs font attendre 1,6 à 2 s, 8 blocs 0,4 s (mesuré le 01/01/2027). Une recherche abandonne après 6 s ; trois écrivains en parallèle la font échouer ;
 - le commit est annoncé servi tout de suite ; l'état garde `chunker: null` et le journal écrit « N left to cut again » tant qu'il reste des fichiers. Les passes continuent sans nouveau commit, puis `chunker` prend le nom du découpage.
 
-Ordre de grandeur au plafond de 1150 caractères : 11 899 blocs pour roo-extensions, 136 657 pour CoursIA, sans les notebooks ; environ 4 blocs par seconde pendant l'écriture, plus le coût fixe de chaque passe (48 s sur CoursIA) et l'attente entre deux tours. Pour les cinq collections d'ai-01, notebooks compris, compter deux jours. **Prévenir `myia-ai-01:qdrant` avant** : chaque fichier redécoupé supprime ses anciens points.
+Ordre de grandeur au plafond de 1150 caractères : 11 899 blocs pour roo-extensions, 136 657 pour CoursIA, sans les notebooks ; à l'écriture s'ajoutent le coût fixe de chaque passe (48 s sur CoursIA) et l'attente entre deux tours (120 s). Pour les cinq collections d'ai-01, notebooks compris, compter deux à trois jours ; le débit mesuré est dans #6082. **Prévenir `myia-ai-01:qdrant` avant** : chaque fichier redécoupé supprime ses anciens points.
 
 ### Hôte refusé par l'écrivain (#6086)
 
