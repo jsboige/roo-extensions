@@ -66,8 +66,8 @@ for line in sys.stdin:
 # changement, sur la meme machine). Les chemins du home/project temporaires
 # sont normalises en <TMP> : seul le chemin change d'un run a l'autre.
 GOLDEN = {
-    "seats": (0, '{\n  "workspace": "<TMP>\\\\ws",\n  "handshake": true,\n  "records": [\n    {\n      "server": "jupyter-papermill",\n      "declared": true,\n      "sources": [\n        "~/.claude.json mcpServers",\n        ".mcp.json"\n      ],\n      "disabled": false,\n      "verdict": "LIVE",\n      "detail": "handshake OK — fake-papermill, 2 outil(s)"\n    }\n  ],\n  "live": [\n    "jupyter-papermill"\n  ],\n  "dead": [],\n  "disabled": [],\n  "stale_disables": [],\n  "ambiguous_disables": [],\n  "disabled_declared": [],\n  "requested_unmatched": [],\n  "errors": []\n}\n'),
-    "deny": (0, '[\n  {\n    "tool": "NotebookEdit",\n    "mcp_server": "jupyter-papermill",\n    "rule": "harnais-tightening.md §2 (NotebookEdit deny → MCP maison, pas de fallback)",\n    "workspace": "<TMP>\\\\ws",\n    "notebooks": ">=1",\n    "source": ".mcp.json",\n    "status": "ok",\n    "detail": "handshake OK — fake-papermill, 2 outil(s)"\n  }\n]\n'),
+    "seats": (0, '{\n  "workspace": "<TMP>/ws",\n  "handshake": true,\n  "records": [\n    {\n      "server": "jupyter-papermill",\n      "declared": true,\n      "sources": [\n        "~/.claude.json mcpServers",\n        ".mcp.json"\n      ],\n      "disabled": false,\n      "verdict": "LIVE",\n      "detail": "handshake OK — fake-papermill, 2 outil(s)"\n    }\n  ],\n  "live": [\n    "jupyter-papermill"\n  ],\n  "dead": [],\n  "disabled": [],\n  "stale_disables": [],\n  "ambiguous_disables": [],\n  "disabled_declared": [],\n  "requested_unmatched": [],\n  "errors": []\n}\n'),
+    "deny": (0, '[\n  {\n    "tool": "NotebookEdit",\n    "mcp_server": "jupyter-papermill",\n    "rule": "harnais-tightening.md §2 (NotebookEdit deny → MCP maison, pas de fallback)",\n    "workspace": "<TMP>/ws",\n    "notebooks": ">=1",\n    "source": ".mcp.json",\n    "status": "ok",\n    "detail": "handshake OK — fake-papermill, 2 outil(s)"\n  }\n]\n'),
     "fleet": (0, '{\n  "machine": "myia-test",\n  "workspace": "<TMP>/ws",\n  "config": "<TMP>/home/.claude.json",\n  "manifest": "<TMP>/manifest.json",\n  "findings": [],\n  "errors": 0,\n  "warns": 0\n}\n'),
 }
 
@@ -124,12 +124,21 @@ def build_seat(root, denied=False, denied_form="serverName"):
 
 
 def normalize(text, root):
-    """Le chemin temporaire sort de la comparaison ; le reste est compare tel quel."""
+    """Le chemin temporaire sort de la comparaison ; le reste est compare tel quel.
+
+    La comparaison est multi-OS : la suite python tourne aussi sur ubuntu (job
+    CI statique). Les fins de ligne et les separateurs de chemin sont donc
+    normalises, et la sortie est decodee en UTF-8 explicitement (le locale
+    d'un runner n'est pas celui du developpeur).
+    """
     raw = str(root)
     lowered = raw.lower()
     for variant in {raw, raw.replace("\\", "/"), raw.replace("\\", "\\\\"),
                     lowered, lowered.replace("\\", "/")}:
         text = text.replace(variant, "<TMP>")
+    text = text.replace("\\\\", "/")  # separateur echappe dans un JSON
+    text = text.replace("\\", "/")     # separateur brut
+    text = text.replace("\r\n", "\n")
     return text
 
 
@@ -139,8 +148,9 @@ def run_script(script, args, home, root):
     env["HOME"] = str(home)
     env["USERPROFILE"] = str(home)
     proc = subprocess.run([sys.executable, str(script), *args],
-                          capture_output=True, text=True, env=env, timeout=180)
-    return proc.returncode, normalize(proc.stdout, root)
+                          capture_output=True, env=env, timeout=180)
+    out = proc.stdout.decode("utf-8", errors="replace")
+    return proc.returncode, normalize(out, root)
 
 
 def capture(root, denied=False, denied_form="serverName"):
