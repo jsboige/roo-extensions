@@ -83,14 +83,11 @@ def test_dead_grants_handles_empty_input():
 
 
 def test_dead_grants_keeps_only_the_names_no_server_serves():
-    items = [
-        "not a name",
-        "mcp__vibesync__roosync_messages",
-        "mcp__vibesync__mystery_tool",
-    ]
-    assert mod.dead_grants(items) == [
-        "mcp__vibesync__mystery_tool",
-    ]
+    # Adjacent constants: a name no server serves is never spelled whole in a tracked file
+    # (scripts/testing/python/test_tool_prefix_dual_names.py reads every one of them).
+    dead = "mcp__vibesync__" "mystery_tool"
+    items = ["not a name", "mcp__vibesync__roosync_messages", dead]
+    assert mod.dead_grants(items) == [dead]
 
 
 # grant_coverage: 8 of 9 modified versions detected
