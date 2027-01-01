@@ -20,7 +20,7 @@ Blind spots common to all of them:
 1. No test went through `initialize` → `tools/call` for `codebase_search`.
 2. No known-answer relevance check ran on a real collection.
 3. A successful call carries **no per-phase timing**. The phase is only reported when the deadline cuts the call (`buildDeadlineResponse`).
-4. The tool reports the freshness of the served collection (`collection_writer`, `liveness_ratio`), but nothing acted on it.
+4. The tool reports the freshness of the served collection (`collection_writer`, `liveness_ratio`), but nothing acted on it. Since #6074 (01/01/2027) the tool acts on it: a hash-matched collection no writer refreshes is left for the live collection of the same repository (`content_match.left_frozen_collection`), and the answer says `corpus_frozen: true` when there is none.
 
 ## What the probe does
 
