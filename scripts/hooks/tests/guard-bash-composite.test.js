@@ -424,7 +424,8 @@ const DENY_REVIEW2 = [
   // Point 3 : le guillemet FERMANT d'une chaine, dans une substitution, ne
   // doit pas etre relu comme un guillemet OUVRANT — sinon la substitution
   // avale la suite et le `rm` qui suit passe.
-  ['$(cat "f") rm -rf y : le rm qui suit est lance', '$(cat "f") rm -rf y'],
+  // (La forme SANS separateur a change de verdict : voir REVIEW3 — l'arbitrage
+  // d'ai-01 du 01/01 02:03Z ; la forme avec separateur reste refusee.)
   [
     '$(cat "f") rm -rf y : le rm qui suit est lance (apres un separateur)',
     '$(cat "f") rm -rf y && git status',
@@ -466,6 +467,81 @@ for (const [name, command] of PASS_REVIEW2) {
   const r = call("Bash", { command });
   check(
     "passe (revue du 01/01): " + name,
+    r.code === 0 && r.stdout === "",
+    "exit=" + r.code + " stderr=" + r.stderr
+  );
+}
+
+// --- Revue ai-01 du 01/01 02:03Z (sur rx#6059, CHANGES_REQUESTED) ----------
+// Deux points demandes : ou est le `rm` (I) et le delimiteur protege `<<\EOF`
+// (J). Mesures d'ai-01 : 1 319 540 commandes reelles, 0 refus perdu, 6 refus
+// nouveaux — 3 justes (`xargs … rm`, acceptes) et 3 a tort : des `rm` ISOLEs
+// dont le chemin porte une substitution.
+
+const DENY_REVIEW3 = [
+  // Point I : le `rm` est DANS le corps d'une substitution -> refus, meme sans
+  // separateur. C'est la substitution qui lance le `rm`, pas la ligne.
+  ['le rm est dans la substitution : il est lance', 'rm -f "$(rm y)"'],
+  [
+    "le rm est dans la substitution, dans une commande composee",
+    'cd x && rm -f "$(rm y)"',
+  ],
+  // Contre-epreuve : le `rm` est HORS substitution et la commande est composee
+  // -> refus, meme si le chemin porte une substitution.
+  [
+    "le rm est hors substitution, dans une commande composee",
+    'cd x && rm -f "$(pwd)/a.txt"',
+  ],
+  // Les trois refus JUSTES mesures par ai-01 le 01/01 (sur 1 319 540
+  // commandes) : le `rm` recoit ses operandes de l'entree standard.
+  ["xargs : le rm recoit ses operandes de l'entree standard", "ls | xargs -r rm -v"],
+  [
+    "xargs : le rm recoit ses operandes de l'entree standard (-a, -d)",
+    "ls | xargs -a liste -d '\\n' rm --",
+  ],
+];
+
+const PASS_REVIEW3 = [
+  // Point I : un `rm` ISOLE dont le CHEMIN porte une substitution n'est pas un
+  // refus : la substitution ne lance aucun `rm`, et la forme est celle que la
+  // regle demande (suppression seule, sur un chemin nomme).
+  ['rm isole dont le chemin porte une substitution', 'rm -f "$(pwd)/a.txt"'],
+  [
+    "rm isole dont le chemin porte une substitution (cygpath)",
+    'rm -r "$(cygpath -u "$TEMP")/dossier"',
+  ],
+  ["rm isole dont le chemin porte des accents graves", "rm -f `pwd`/a.txt"],
+  // Point I (arbitrage d'ai-01) : la forme SANS separateur a change de verdict
+  // — « les deux verdicts me vont ; l'important est qu'il reste refuse avec
+  // `&& git status` » (deny, ci-dessus).
+  ['$(cat "f") rm -rf y : sans separateur, les deux verdicts conviennent', '$(cat "f") rm -rf y'],
+  // Point J : `<<\EOF` est un delimiteur QUOTE — l'antislash le protege comme
+  // `<<'EOF'`, le corps du here-document est litteral.
+  ["delimiteur protege par un antislash", "cat <<\\EOF\n$(rm -rf y)\nEOF"],
+  // Limite assumee : `sudo` n'est pas dans la table des enveloppes de
+  // `xargs` — le `rm` recoit bien ses operandes de l'entree standard, mais
+  // la garde ne le voit pas (revue ai-01 du 01/01, sans correctif demande).
+  ["limite : xargs sudo rm", "ls | xargs sudo rm"],
+  // Comportement identique a `main` : un `rm` sous `xargs` HORS commande
+  // composee n'est pas refuse — la regle du volet 3 ne vise que les
+  // commandes composees. Les refus que la revue compte comme justes sont
+  // les formes composees (`… | xargs rm`).
+  ["limite : xargs hors commande composee", "xargs -a liste -d '\\n' rm --"],
+];
+
+for (const [name, command] of DENY_REVIEW3) {
+  const r = call("Bash", { command });
+  check(
+    "refuse (revue du 01/01 02:03Z): " + name,
+    r.code === 2 && r.stdout === "",
+    "exit=" + r.code + " stdout=" + r.stdout
+  );
+}
+
+for (const [name, command] of PASS_REVIEW3) {
+  const r = call("Bash", { command });
+  check(
+    "passe (revue du 01/01 02:03Z): " + name,
     r.code === 0 && r.stdout === "",
     "exit=" + r.code + " stderr=" + r.stderr
   );

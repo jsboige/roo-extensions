@@ -1,7 +1,7 @@
 # Hook `guard-bash-composite` — refuse les Bash composées `cd`+`rm` (#4243) et `rm <chemin>` en position de commande (#6033), avertit de l'organe redirigé dans `tail`/`head`
 
 **Script :** [`scripts/hooks/guard-bash-composite.js`](../../../scripts/hooks/guard-bash-composite.js)
-**Tests :** [`scripts/hooks/tests/guard-bash-composite.test.js`](../../../scripts/hooks/tests/guard-bash-composite.test.js) (210 assertions, exécutées en CI — job static)
+**Tests :** [`scripts/hooks/tests/guard-bash-composite.test.js`](../../../scripts/hooks/tests/guard-bash-composite.test.js) (221 assertions, exécutées en CI — job static)
 **Origine :** issue #4243, priorité user du 18/10 — 2-3 agents gelés/jour par une attente d'approbation silencieuse.
 
 ---
@@ -125,7 +125,9 @@ table (`strace rm`),
 (l'argument de l'option n'est pas lu), une option longue à argument
 séparé (`sudo --user bob rm` ; la forme `--user=bob`, elle, est lue), un amalgame d'options courtes
 (`sudo -nu bob rm`). La décision lit `rm <path>` : un `rm` sans chemin passe — sauf sous `xargs`, où
-les opérandes viennent de l'entrée standard (revue du 01/01).
+les opérandes viennent de l'entrée standard (revue du 01/01). Depuis la revue du 01/01 02:03Z : une
+substitution écrite sur plusieurs lignes dans le corps d'un here-document à délimiteur nu n'est pas
+vue ; `ls | xargs sudo rm` passe ; un `rm` sous `xargs` hors commande composée n'est pas refusé.
 
 **Revue indépendante du 31/12** (sous-agent Haiku ; 58 formes à lui, rejouées par ma lane sur les deux
 versions ; verdict « FIX FIRST ») : la première
@@ -258,7 +260,7 @@ réelles : 0 refusée→acceptée, 5 acceptée→refusée, toutes de vrais `rm -
 
 | # | Forme | Ce qui se passait | Correction |
 | --- | --- | --- | --- |
-| 1 | `true; x=$$'a\'; rm -rf y` | `$$'` était lu comme une chaîne ANSI-C : `$$` est le PID, le guillemet qui suit est ordinaire | parité des `$` : une chaîne ANSI-C commence sur un `$` **impair** (`$'a'`, `$$$'a'`) |
+| 1 | `true; x=$$'a\'; rm -rf y` | `$$'` était lu comme une chaîne ANSI-C : `$$` est le PID, le guillemet qui suit est ordinaire | parité des `$` : une chaîne ANSI-C commence quand le nombre de `$` qui **précèdent** le guillemet est **pair** (`$'a'`, `$$$'a'`) |
 | 2 | `grep $'a\' rm -rf y' f` | la condition ANSI-C de `quotedEnd()` était **inversée** : sa branche ne s'exécutait jamais, la chaîne ANSI-C était relue comme une chaîne ordinaire | condition remise dans le bon sens |
 | 3 | `$(cat "f") rm -rf y` | `closingParen()` relisait le guillemet **fermant** comme un guillemet ouvrant : la substitution avala la suite du texte, et le `rm` qui suivait passait | le guillemet fermant est consommé |
 | 4 | `grep -f rm f`, `rg -g rm f` | la **valeur d'une option** n'était pas une donnée : `rm` y est un nom de fichier, pas une commande | la valeur d'une option à argument séparé est une donnée ; les options courtes collées sont lues comme bash les lit (`-nA` = `-n -A` ; `-A3` = valeur attachée) |
@@ -269,7 +271,7 @@ réelles : 0 refusée→acceptée, 5 acceptée→refusée, toutes de vrais `rm -
 | # | Forme | Ce qui passait | Correction |
 | --- | --- | --- | --- |
 | 6a | `cat liste \| xargs rm` | les opérandes du `rm` viennent de l'**entrée standard** : la liste est supprimée, sans qu'aucun chemin soit écrit | sous `xargs`, un `rm` est toujours un `rm` qui supprime |
-| 6b | `x="$(rm -rf y)"` | le corps d'une substitution est un shell : le `rm` part de la substitution, même sans séparateur | une commande qui porte une substitution n'est plus « simple » |
+| 6b | `x="$(rm -rf y)"` | le corps d'une substitution est un shell : le `rm` part de la substitution, même sans séparateur | le `rm` **dans** le corps d'une substitution est refusé, même sans séparateur (voir la revue du 01/01 02:03Z, plus bas : hors substitution, une substitution ne fait plus une commande « composée ») |
 | 6c | `cat <<EOF` + `$(rm -rf y)` | le corps d'un here-document à délimiteur **nu** est développé par bash : la substitution qu'il porte est lancée | le corps à délimiteur nu est relu (ses substitutions) ; à délimiteur quoté, il reste littéral |
 
 **Limite qui reste** (assumée, pas un oubli) : un `rm` dans un **texte** passé à un shell
@@ -280,6 +282,41 @@ le retour de `bash -c "$(cat <<'EOF' … EOF)"` relève de cette limite, pas d'u
 **Contre-épreuve** : chaque correction est **reinjectée** comme un défaut dans une copie du hook, et
 la ligne de test qui la couvre doit rougir — 9/9 défauts vus (les cinq faux refus, les trois
 détections, et la lecture clusterisée des options). La suite passe de 191 à 210 assertions.
+
+## Revue du 01/01 02:03Z sur rx#6059 — où est le `rm`, et `<<\EOF` (#6033)
+
+**Origine** : la revue d'ai-01 sur rx#6059 (CHANGES_REQUESTED, 01/01 02:03Z) rejoue la garde sur
+**1 319 540 commandes réelles** de son siège : 0 refus perdu, **6 refus nouveaux** — 3 justes
+(`… | xargs rm`) et 3 à tort. Les deux changements de comportement de la passe précédente
+(`xargs`, here-document à délimiteur nu) sont **acceptés** ; deux points sont demandés.
+
+**Point I — où est le `rm` ?** Une substitution ne fait plus une commande « composée » : un `rm`
+**isolé** dont le chemin porte une substitution n'est plus refusé.
+
+| Forme | Avant | Après |
+| --- | --- | --- |
+| `rm -f "$(pwd)/a.txt"` | refusée à tort | **passe** — `rm` isolé, chemin nommé : c'est la forme que la règle demande |
+| `rm -r "$(cygpath -u "$TEMP")/dossier"` | refusée à tort | **passe** — idem |
+| `rm -f `pwd`/a.txt` | refusée à tort | **passe** — idem (accents graves) |
+| `rm -f "$(rm y)"` | — | **refusée** — le `rm` est *dans* la substitution : c'est elle qui le lance |
+| `$(cat "f") rm -rf y && git status` | refusée | **refusée** — le `rm` est hors substitution, dans une commande composée |
+| `$(cat "f") rm -rf y` (sans séparateur) | refusée | **passe** — arbitrage d'ai-01 : « les deux verdicts me vont ; l'important est qu'il reste refusé avec `&& git status` » |
+
+La règle qui décide : le `rm` **dans** le corps d'une substitution → refus, même sans séparateur ;
+le `rm` **hors** substitution → refus seulement si la commande est composée.
+
+**Point J — `<<\EOF` est un délimiteur quoté.** L'antislash protège le délimiteur comme `<<'EOF'` :
+le corps du here-document est **littéral**. Correction : le corps n'est pas relu.
+
+**Limites qui restent** (assumées, sans correctif demandé par la revue) : une substitution écrite sur
+plusieurs lignes dans le corps d'un here-document à délimiteur nu (`$(` puis `rm -rf y` puis `)`) n'est
+pas vue ; `ls | xargs sudo rm` passe (`sudo` n'est pas dans la table des enveloppes de `xargs`) ; un
+`rm` sous `xargs` **hors** commande composée n'est pas refusé (comme sur `main` : le volet 3 ne vise
+que les commandes composées).
+
+**Contre-épreuve** : les deux corrections sont **reinjectées** comme des défauts dans une copie du
+hook, et les lignes de test qui les couvrent doivent rougir — **3/3** mutations vues. La suite passe
+de 210 à **221 assertions** (les 12 formes nouvelles : 5 refusées, 7 passantes).
 
 ## Câblage
 

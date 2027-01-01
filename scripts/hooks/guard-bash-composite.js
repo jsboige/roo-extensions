@@ -64,7 +64,9 @@
 // variable (`${RM} -f x`, `eval "$CMD"`), sous une enveloppe hors table
 // (`strace`) ou une option longue a argument separe (`sudo --user bob rm`) ;
 // `cmd & rm x` (un `&` seul n'est pas un separateur compose) ; la fin d'une
-// etape apres un guillemet non ferme.
+// etape apres un guillemet non ferme ; une substitution ecrite sur PLUSIEURS
+// lignes dans le corps d'un here-document a delimiteur nu (`$(` puis `rm -rf
+// y` puis `)`) ; `ls | xargs sudo rm` (le `sudo` est hors table d'enveloppe).
 // Le volet 1, lui, reste lu sur le texte brut : un here-document ou un commentaire
 // qui porte `rm` est refuse des que la commande fait aussi un `cd`.
 //
@@ -138,11 +140,23 @@
 //      `cat liste | xargs rm` supprime les fichiers de la liste, sans qu'aucun
 //      chemin soit ecrit. La limite « `| xargs rm` » est levee.
 //   G. Le corps d'une SUBSTITUTION est un shell : `x="$(rm -rf y)"` supprime,
-//      meme sans separateur dans la commande. Une commande qui porte une
-//      substitution n'est donc plus « simple ».
+//      meme sans separateur dans la commande. Le `rm` qui est DANS le corps
+//      d'une substitution est donc refuse sans separateur.
 //   H. Le corps d'un here-document a delimiteur NON quote est DEVELOPPE par
 //      bash : la substitution qu'il porte est lancee (`cat <<EOF` suivi de
 //      `$(rm -rf y)`). Un delimiteur quote reste litteral.
+//
+// Revue ai-01 du 01/01 02:03Z (sur rx#6059, CHANGES_REQUESTED) : deux points,
+// les deux mesures sur 1 319 540 commandes reelles (0 refus perdu, 6 refus
+// nouveaux : 3 justes — `xargs … rm` — et 3 a tort).
+//   I. OU est le `rm` decide : DANS le corps d'une substitution -> refus, meme
+//      sans separateur (`rm -f "$(rm y)"` supprime) ; HORS substitution -> refus
+//      seulement si la commande est composee. `rm -f "$(pwd)/a.txt"`,
+//      `rm -r "$(cygpath -u "$TEMP")/dossier"` sont des `rm` ISOLEs : c'est la
+//      forme que la regle demande, ils passent. Une substitution ne fait donc
+//      plus une commande « composee ».
+//   J. `<<\EOF` est un delimiteur QUOTE : l'antislash le protege comme
+//      `<<'EOF'`, le corps du here-document est litteral.
 //
 // Câblage (detail : docs/harness/reference/bash-composite-guard.md) :
 //   settings harness -> hooks.PreToolUse -> matcher "Bash"
@@ -199,7 +213,8 @@ function isAnsiStart(text, i) {
 // Le `$` d'une chaine ANSI-C (`$'…'`) : il n'est pas echappe. `$$` est le
 // numero de processus : le guillemet qui le suit est ORDINAIRE (`x=$$'a'`
 // lit le PID puis une chaine simple, pas une chaine ANSI-C). Le nombre de
-// `$` consecutifs qui precedent decide : pair -> ANSI-C, impair -> PID.
+// `$` consecutifs QUI PRECEDENT le guillemet decide : un nombre PAIR -> chaine
+// ANSI-C, un nombre IMPAIR -> c'est le PID.
 function ansiStart(text, i) {
   if (text[i] !== "$" || text[i + 1] !== "'") return false;
   if (i > 0 && text[i - 1] === "\\") return false;
@@ -708,10 +723,25 @@ function splitSubstitutions(text) {
 // Toute substitution de commande est lue comme une etape a part entiere, et le
 // texte donne a `eval` comme une etape a part entiere.
 function rmInCommandPosition(stage) {
-  const { bodies, plain } = splitSubstitutions(stage);
+  return rmInsideSubstitution(stage) || rmInStage(stage);
+}
+
+// Un `rm` lance par le CORPS d'une substitution : le corps est un shell lance
+// par l'etape — `rm -f "$(rm y)"` supprime, meme sans separateur (revue ai-01
+// du 31/12 et du 01/01, #6033).
+function rmInsideSubstitution(stage) {
+  const { bodies } = splitSubstitutions(stage);
   for (const body of bodies) {
     if (stagesOf(shellText(body)).some(rmInCommandPosition)) return true;
   }
+  return false;
+}
+
+// Un `rm` lance par l'ETAPE elle-meme, HORS corps de substitution : c'est le
+// `rm` de la ligne. Son chemin peut porter une substitution — `rm -f
+// "$(pwd)/a.txt"` — qui n'est pas une commande (revue ai-01 du 01/01, #6033).
+function rmInStage(stage) {
+  const { plain } = splitSubstitutions(stage);
   const words = wordsOf(plain);
   let state = "head";
   let wrap = null; // la syntaxe de l'enveloppe lue (etat `wrapped`)
@@ -900,7 +930,19 @@ function scanLine(line) {
       let delimiter = "";
       let quoted = false;
       while (j < line.length && !/[\s;&|<>()]/.test(line[j])) {
-        if (line[j] === "'" || line[j] === '"') {
+        if (line[j] === "\\" && j + 1 < line.length) {
+          // Un delimiteur PROTEGE par un antislash : `<<\EOF`. Bash le quote
+          // comme `<<'EOF'` — le corps est litteral (revue ai-01 du 01/01,
+          // #6033). `<<\\EOF` : l'antislash est lui-meme echappe, il fait
+          // partie du delimiteur et ne protege rien.
+          if (line[j + 1] === "\\") {
+            delimiter += "\\";
+            j += 2;
+          } else {
+            quoted = true;
+            j += 1;
+          }
+        } else if (line[j] === "'" || line[j] === '"') {
           // Un delimiteur QUOTE : le corps du here-document n'est pas
           // developpe par bash (il est litteral).
           const quote = line[j];
@@ -935,20 +977,11 @@ function stagesOf(text) {
 }
 
 // Une commande composee : au moins un separateur (`|` et `|&` compris).
+// Une substitution NE FAIT PAS une commande composee : `rm -f "$(pwd)/a.txt"`
+// est un `rm` ISOLE, la forme que la regle demande (revue ai-01 du 01/01,
+// #6033). Le `rm` DANS le corps d'une substitution reste refuse, lui.
 function isCompound(text) {
   return tokenize(text).some((item) => item.pipe === true || item.pipe === false);
-}
-
-// Une commande composee, ou une commande simple dont le CORPS d'une
-// substitution en est une : `git commit -m "$(cat <<'EOF' … EOF … rm -rf y
-// …)"` — le `rm` y est lance, dans la sous-commande (revue ai-01 du 31/12,
-// #6033). Le corps d'une substitution est un shell : ses separateurs sont des
-// separateurs.
-// Une substitution SANS separateur lance elle aussi son corps : `x="$(rm -rf
-// y)"` supprime (revue ai-01 du 31/12, #6033).
-function isCompoundCommand(text) {
-  if (isCompound(text)) return true;
-  return splitSubstitutions(text).bodies.length > 0;
 }
 
 // Decoupe la commande en segments et separateurs. `||`, `&&`, `;` et le saut de
@@ -1098,8 +1131,12 @@ process.stdin.on("end", () => {
     }
     // Volet 3 : le texte nettoye (sans commentaires ni corps de here-document)
     // dit si un `rm <chemin>` est lance en position de commande.
+    // OU est le `rm` ? DANS le corps d'une substitution -> refus, meme sans
+    // separateur (`rm -f "$(rm y)"` supprime) ; HORS substitution -> refus
+    // seulement si la commande est composee (`rm -f "$(pwd)/a.txt"` est un `rm`
+    // ISOLE, la forme que la regle demande — revue ai-01 du 01/01, #6033).
     const text = shellText(command);
-    if (isCompoundCommand(text) && stagesOf(text).some(rmInCommandPosition)) {
+    if (rmInsideSubstitution(text) || (isCompound(text) && stagesOf(text).some(rmInStage))) {
       process.stderr.write(rmReason());
       process.exit(2);
     }
