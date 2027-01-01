@@ -27,11 +27,22 @@ Verdicts par serveur :
   AMBIGUOUS-DISABLE  desactive sous certaines ecritures du chemin seulement :
                      Claude Code ne lit qu'une cle, la sonde ne sait pas laquelle
                      (#4963) -- jamais rendu comme `DISABLED`
+  DENIED             coupe sur INTENTION par la cle `deniedMcpServers` d'un
+                     fichier settings (#6089) : le fichier qui le dit est
+                     nomme. Ce n'est PAS une absence mesuree -- le serveur ne
+                     demarre pas, il a ete coupe. Aucun handshake n'est tente
+                     (le lancer serait exactement ce que la coupe evite)
   UNKNOWN            `--no-handshake` : declaration lue, presence non mesuree
+
+La cle `deniedMcpServers` est lue par le lecteur partage
+`denied_mcp_servers.py` (meme module pour les trois organes) : les trois
+fichiers settings que le client lit pour ce siege. Une entree de forme
+`serverCommand` / `serverUrl` ne nomme pas un serveur : elle est RAPPORTEE
+comme non lue, jamais ignoree en silence.
 
 Sortie (revue ai-01 04/11 — l'automate qui lit `$?` ne lit pas le docstring) :
 
-  0  mesure reelle, aucune absence MESUREE (LIVE/DISABLED/AMBIGUOUS-DISABLE)
+  0  mesure reelle, aucune absence MESUREE (LIVE/DISABLED/AMBIGUOUS-DISABLE/DENIED)
   2  au moins un DEAD — une absence MESUREE se signale, meme si une autre
      surface a echoue a se lire
   1  erreur d'instrument : au moins une surface n'a pas pu etre lue. JAMAIS 0
@@ -84,6 +95,20 @@ def _load_handshake():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module.handshake
+
+
+def _load_denied_reader():
+    """Le lecteur partage de `deniedMcpServers` (#6089)."""
+    path = HERE / "denied_mcp_servers.py"
+    spec = importlib.util.spec_from_file_location("denied_mcp_servers", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def user_home():
+    """Le repertoire personnel du siege (injection possible pour les tests)."""
+    return Path.home()
 
 
 def load_json_or_none(path, errors):
@@ -180,7 +205,7 @@ def normalize_entry(entry, workspace):
     return fixed
 
 
-def collect(workspace, user_config, errors):
+def collect(workspace, user_config, errors, denied_state=None):
     """Retourne {server: {"entry", "sources", "disabled"}} pour le siege."""
     servers = {}
 
@@ -211,6 +236,15 @@ def collect(workspace, user_config, errors):
         slot["disabled"] = True
         slot["disable_keys"], slot["silent_keys"] = disabling, silent
 
+    # `deniedMcpServers` : la coupe sur INTENTION (#6089). Elle prime sur tout
+    # le reste : un serveur coupe ne doit pas etre mesure (le lancer serait
+    # exactement ce que la coupe evite) ni lu comme casse.
+    denied = (denied_state or {}).get("denied") or {}
+    for name, files in denied.items():
+        slot = servers.setdefault(name, {"entry": None, "sources": [], "disabled": False})
+        slot["denied"] = True
+        slot["denied_by"] = list(files)
+
     return servers, list(listed)
 
 
@@ -226,7 +260,20 @@ def probe(servers, timeout, do_handshake, workspace):
             "sources": slot["sources"],
             "disabled": slot["disabled"],
         }
-        if slot["disabled"] and entry is None:
+        if slot.get("denied"):
+            # Coupe sur intention : le fichier qui le dit est nomme. Aucun
+            # handshake n'est tente -- lancer le serveur serait exactement ce
+            # que la coupe evite (~1 Go de processus MCP par session ouverte,
+            # mesure myia-po-2025).
+            record["verdict"] = "DENIED"
+            record["denied"] = True
+            record["denied_by"] = slot["denied_by"]
+            record["detail"] = ("coupe sur intention (deniedMcpServers) : "
+                                + ", ".join(slot["denied_by"]))
+            if slot["disabled"]:
+                record["detail"] += (f" ; aussi liste dans projects[].disabledMcpServers"
+                                     f" ({_shown(slot['disable_keys'])})")
+        elif slot["disabled"] and entry is None:
             record["verdict"] = "STALE-DISABLE"
             record["detail"] = "desactive mais declare nulle part (configuration perimee)"
             if slot["silent_keys"]:
@@ -274,7 +321,13 @@ def main(argv=None):
     errors = []
     user_config = load_json_or_none(user_config_path(), errors)
 
-    servers, disabled = collect(workspace, user_config, errors)
+    # `deniedMcpServers` (#6089) : la coupe sur intention, lue dans les trois
+    # fichiers settings que le client lit pour ce siege.
+    denied_reader = _load_denied_reader()
+    denied_state = denied_reader.read_denied_servers(workspace, home=user_home())
+    errors.extend(denied_state["errors"])
+
+    servers, disabled = collect(workspace, user_config, errors, denied_state)
     requested = set(args.server) if args.server else set()
     unmatched = sorted(requested - set(servers))
     if requested:
@@ -287,9 +340,11 @@ def main(argv=None):
     live = [r["server"] for r in records if r["verdict"] == "LIVE"]
     off = [r["server"] for r in records if r["verdict"] == "DISABLED"]
     ambiguous = [r["server"] for r in records if r["verdict"] == "AMBIGUOUS-DISABLE"]
+    denied = [r["server"] for r in records if r["verdict"] == "DENIED"]
+    denied_unreadable = denied_state.get("unreadable") or []
 
     if args.json:
-        print(json.dumps({
+        report = {
             "workspace": workspace,
             "handshake": not args.no_handshake,
             "records": records,
@@ -298,7 +353,15 @@ def main(argv=None):
             "disabled_declared": disabled,
             "requested_unmatched": unmatched,
             "errors": errors,
-        }, ensure_ascii=False, indent=2))
+        }
+        # Les deux cles n'apparaissent que lorsqu'elles portent quelque chose :
+        # la sortie d'aujourd'hui reste la meme octet pour octet quand la cle
+        # `deniedMcpServers` est absente du siege.
+        if denied:
+            report["denied"] = denied
+        if denied_unreadable:
+            report["denied_unreadable"] = denied_unreadable
+        print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
         print(f"SIEGE {workspace}")
         print(f"sonde : {'handshake stdio' if not args.no_handshake else 'declarative'}"
@@ -313,6 +376,11 @@ def main(argv=None):
         print("")
         print(f"LIVE={len(live)} DEAD={len(dead)} DISABLED={len(off)}"
               f" AMBIGUOUS-DISABLE={len(ambiguous)} STALE-DISABLE={len(stale)}")
+        if denied:
+            print(f"coupes sur intention (deniedMcpServers) : {', '.join(denied)}")
+        for item in denied_unreadable:
+            print(f"  - deniedMcpServers : {item['source']} : entree de forme "
+                  f"'{item['form']}' non lue")
         if stale:
             print(f"desactivations perimees (a purger) : {', '.join(stale)}")
         if unmatched:

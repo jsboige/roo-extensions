@@ -24,6 +24,9 @@ Findings:
                                   a workspace-scoped install under another project
                                   does not satisfy it, reserve (A) of PR #4338)
   REQUIRED_DISABLED      (error)  required server disabled for the verified workspace
+  REQUIRED_DENIED        (error)  required server CUT ON PURPOSE by the
+                                  `deniedMcpServers` key of a settings file
+                                  (#6089) — the file that says so is named
   RETIRED_PRESENT        (error)  retired server present (installed anywhere)
   UNEXPECTED_SERVER      (warn)   installed server unknown to the manifest,
                                   user scope + the checked workspace (#4917)
@@ -31,6 +34,12 @@ Findings:
   DISABLE_OF_UNINSTALLED (warn)   disable naming a server absent from installs
                                   (claude.ai CONNECTORS excluded: they are never
                                   in mcpServers — roster is claudeAiMcpEverConnected)
+  DENIED_ENTRY_UNREADABLE (warn)  an entry of `deniedMcpServers` whose form this
+                                  reader does not translate into a server name
+                                  (`serverCommand` / `serverUrl`) — reported, never
+                                  ignored in silence
+  DENIED_STATE_UNREADABLE (error) a settings file that could carry the key could
+                                  not be read: the state of the cuts is unknown
 
 `required` is checked against location 1 only. `retired` (RETIRED_PRESENT) and
 the residue disable check scan the union of locations 1, 2 and 4 over EVERY
@@ -56,10 +65,12 @@ Exit codes: 0 = clean, 2 = >=1 finding, 1 = error.
 """
 
 import argparse
+import importlib.util
 import json
 import os
 import sys
 import tempfile
+from pathlib import Path
 
 EXIT_CLEAN = 0
 EXIT_ERROR = 1
@@ -74,6 +85,20 @@ DEFAULT_MANIFEST = os.path.join(
 def norm_path(path):
     """Normalize a workspace path for comparison: forward slashes, lowercase, no trailing slash."""
     return path.replace("\\", "/").lower().rstrip("/")
+
+
+def _load_denied_reader():
+    """The shared reader of `deniedMcpServers` (#6089) — one reader, three organs."""
+    path = Path(__file__).resolve().parent / "denied_mcp_servers.py"
+    spec = importlib.util.spec_from_file_location("denied_mcp_servers", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def user_home():
+    """The seat's home directory (injectable for tests)."""
+    return Path.home()
 
 
 def load_json(path):
@@ -197,8 +222,13 @@ def scan_config(cfg, workspace_norm):
             disables_of_uninstalled, user_installs)
 
 
-def verify(cfg, manifest, machine, workspace_norm, strict=False):
-    """Run all checks. Returns a list of findings: {code, severity, detail}."""
+def verify(cfg, manifest, machine, workspace_norm, strict=False, denied_state=None):
+    """Run all checks. Returns a list of findings: {code, severity, detail}.
+
+    denied_state: the state read by the shared reader of `deniedMcpServers`
+    (#6089) — {denied: {name: [files]}, unreadable: [...], errors: [...]}.
+    None means "no cut declared here" (the caller reads the disk).
+    """
     findings = []
 
     def add(code, severity, detail):
@@ -233,6 +263,25 @@ def verify(cfg, manifest, machine, workspace_norm, strict=False):
         if name in user_installs and name in ws_disables:
             add("REQUIRED_DISABLED", "error",
                 f"required server '{name}' disabled for workspace (location 3 primes, #3137)")
+
+    # A server cut ON PURPOSE (#6089): `deniedMcpServers` in one of the three
+    # settings files the client reads. A required server in that state is an
+    # error — the manifest says the fleet needs it, the seat says it does not
+    # want it. The file that says so is named: the fix is a decision, not a
+    # silent absence.
+    denied = (denied_state or {}).get("denied") or {}
+    for name in exp["required"]:
+        if name in denied:
+            add("REQUIRED_DENIED", "error",
+                f"required server '{name}' cut on purpose (deniedMcpServers) by "
+                f"{', '.join(denied[name])}")
+    for item in (denied_state or {}).get("unreadable") or []:
+        add("DENIED_ENTRY_UNREADABLE", "warn",
+            f"deniedMcpServers entry of form '{item['form']}' in {item['source']} "
+            f"— not read: the server it names is unknown")
+    for err in (denied_state or {}).get("errors") or []:
+        add("DENIED_STATE_UNREADABLE", "error",
+            f"settings file that may carry deniedMcpServers is unreadable: {err}")
     for name in exp["retired"]:
         if name in installs:
             add("RETIRED_PRESENT", "error", f"retired server '{name}' present (#3423)")
@@ -513,8 +562,51 @@ def selftest():
             return EXIT_ERROR
         passed += 1
 
+        # --- `deniedMcpServers` : la coupe sur INTENTION (#6089) -----------
+        cfg = {"mcpServers": {"roo-state-manager": {}}, "projects": {live_ws: {}}}
+        denied_state = {"denied": {"roo-state-manager": ["<ws>/.claude/settings.local.json"]},
+                        "unreadable": [], "errors": []}
+        got = [f["code"] for f in verify(cfg, manifest, "myia-test", norm_path(live_ws), False,
+                                         denied_state=denied_state)]
+        if got != ["REQUIRED_DENIED"]:
+            print(f"[SELFTEST] FAIL denied-required: expected [REQUIRED_DENIED], got {got}")
+            return EXIT_ERROR
+        passed += 1
+
+        # Un serveur requis NON coupe : le controle qui garde la classe vivante.
+        got = [f["code"] for f in verify(cfg, manifest, "myia-test", norm_path(live_ws), False,
+                                         denied_state={"denied": {}, "unreadable": [],
+                                                       "errors": []})]
+        if got != []:
+            print(f"[SELFTEST] FAIL denied-control: expected [], got {got}")
+            return EXIT_ERROR
+        passed += 1
+
+        # Une entree d'une forme non traduisible est RAPPORTEE, jamais ignoree.
+        got = [f["code"] for f in verify(cfg, manifest, "myia-test", norm_path(live_ws), False,
+                                         denied_state={"denied": {},
+                                                       "unreadable": [{"source": "s.json",
+                                                                       "form": "serverCommand"}],
+                                                       "errors": []})]
+        if got != ["DENIED_ENTRY_UNREADABLE"]:
+            print(f"[SELFTEST] FAIL denied-entry-unreadable: expected "
+                  f"[DENIED_ENTRY_UNREADABLE], got {got}")
+            return EXIT_ERROR
+        passed += 1
+
+        # Un fichier settings illisible : l'etat des coupes est inconnu -> erreur.
+        got = [f["code"] for f in verify(cfg, manifest, "myia-test", norm_path(live_ws), False,
+                                         denied_state={"denied": {}, "unreadable": [],
+                                                       "errors": ["settings.json: illisible"]})]
+        if got != ["DENIED_STATE_UNREADABLE"]:
+            print(f"[SELFTEST] FAIL denied-state-unreadable: expected "
+                  f"[DENIED_STATE_UNREADABLE], got {got}")
+            return EXIT_ERROR
+        passed += 1
+
     print(f"[SELFTEST] PASS ({passed} cases: all finding classes, override, strict, "
-          f"path normalization, UNEXPECTED_SERVER scope)")
+          f"path normalization, UNEXPECTED_SERVER scope, deniedMcpServers cut / "
+          f"entry-unreadable / state-unreadable)")
     return EXIT_CLEAN
 
 
@@ -541,7 +633,9 @@ def main():
         return EXIT_ERROR
 
     workspace_norm = norm_path(args.workspace)
-    findings = verify(cfg, manifest, args.machine, workspace_norm, args.strict)
+    denied_state = _load_denied_reader().read_denied_servers(args.workspace, home=user_home())
+    findings = verify(cfg, manifest, args.machine, workspace_norm, args.strict,
+                      denied_state=denied_state)
 
     if args.as_json:
         print(json.dumps({

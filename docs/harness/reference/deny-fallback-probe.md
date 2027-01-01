@@ -1,6 +1,6 @@
 # Détection deny-sans-repli — sonde handshake au démarrage
 
-**Version :** 1.1.0 · **Issue :** #4340 (STOP&REPAIR, mandat user 2026-10-24) · #5365 (décision user consignée) · **MAJ :** 2026-12-13
+**Version :** 1.2.0 · **Issue :** #4340 (STOP&REPAIR, mandat user 2026-10-24) · #5365 (décision user consignée) · #6089 (`deniedMcpServers`, la coupe sur intention) · **MAJ :** 2027-01-01
 
 ---
 
@@ -34,7 +34,7 @@ La carte des replis (`DENY_FALLBACK_MAP` dans le script) démarre à une entrée
 | `INERT` | outil non deny sur ce siège — le workspace décide | 0 |
 | `OK` | deny + repli configuré + handshake (initialize → tools/list) + ≥1 outil | 0 |
 | `DENY-WITHOUT-FALLBACK` | deny + aucune config du serveur (l'incident po-2027) | 2 |
-| `FALLBACK-DISABLED-SEAT` | deny + config mais `disabledMcpServers` du siège — ne se chargera pas en session | 2 |
+| `FALLBACK-DISABLED-SEAT` | deny + config mais le siège **coupe** le serveur : `disabledMcpServers` (emplacement 3) **ou** `deniedMcpServers` d'un fichier settings (#6089) — ne se chargera pas en session ; le fichier qui le dit est nommé | 2 |
 | `FALLBACK-DEAF` | deny + config mais handshake muet/erreur/0 outil | 2 |
 | `UNMEASURED` | parcours du workspace en échec (chemin absent, accès refusé) — le besoin reste inconnu, jamais lu comme zéro notebook | 1 |
 | `UNRESOLVED` | settings illisible (instrument) | 1 |
@@ -46,6 +46,22 @@ La carte des replis (`DENY_FALLBACK_MAP` dans le script) démarre à une entrée
 **Quelle entrée `projects[<ws>]` compte (#4481, 05/11).** La clé se retrouve **normalisée** (séparateurs, casse, slash final) : Claude Code écrit `d:/roo-extensions` là où `os.getcwd()` rend `D:\roo-extensions`. Une recherche exacte ratait son entrée réelle, si bien qu'une vraie désactivation passait inaperçue. Une entrée ne compte que si **Claude Code l'a écrite**, c'est-à-dire si elle porte au moins un de ses champs (`allowedTools`, `hasTrustDialogAccepted`, `enabledMcpjsonServers`, `disabledMcpjsonServers` : 7 clés sur 7 sur ai-01). po-2028 portait une entrée réduite à `disabledMcpServers`, posée par un script de lane le 22/10. Le serveur se chargeait pourtant (trois mesures), et la sonde annonçait `FALLBACK-DISABLED-SEAT` à tort. Une telle entrée est désormais **signalée et ignorée**, et c'est le handshake qui décide. Pour que la config dise vrai, il faut la retirer côté siège.
 
 **Deny lu** comme union des scopes settings (user `~/.claude/settings.json`, projet `.claude/settings.json`, `.claude/settings.local.json`) — deny dans n'importe quel scope = deny.
+
+### La coupe sur intention : `deniedMcpServers` (#6089)
+
+Un serveur MCP peut être coupé **sur intention** par une lane — pour libérer de la mémoire (≈ 1 Go de processus MCP par session ouverte, mesuré sur po-2025). La clé est une clé de **settings**, lue par le client dans les trois scopes ci-dessus ; l'entrée porte `serverName` (les formes `serverCommand` / `serverUrl` désignent un serveur par sa commande ou son URL : le lecteur ne sait pas les traduire en nom).
+
+**Un serveur coupé n'est pas un serveur cassé.** La lecture est faite par un module partagé, [`scripts/diagnostic/denied_mcp_servers.py`](../../../scripts/diagnostic/denied_mcp_servers.py) — un seul lecteur pour les trois organes qui lisent l'état MCP :
+
+| Organe | Ce qu'il dit d'un serveur coupé | Exit |
+|---|---|---|
+| `check-mcp-seats.py` | verdict `DENIED` (« coupe sur intention »), le fichier qui le dit est nommé ; **aucun handshake n'est tenté** — lancer le serveur serait exactement ce que la coupe évite | 0 (ce n'est pas une absence mesurée) |
+| `check-deny-fallback.py` | `FALLBACK-DISABLED-SEAT`, le fichier nommé (le repli est coupé, pas muet) | 2 (la capacité reste bloquée) |
+| `verify-fleet-manifest.py` | `REQUIRED_DENIED` — un serveur **requis** coupé est une erreur | 2 |
+
+Une entrée d'une forme que le lecteur ne sait pas nommer (`serverCommand`, `serverUrl`) est **rapportée comme non lue**, jamais ignorée en silence ; un fichier settings illisible est une erreur d'instrument (l'état des coupes est inconnu).
+
+**Qui écrit la clé :** la lane qui décide (`out of scope` de #6089 — l'écriture n'est pas câblée, seulement la lecture).
 
 **Timeout par défaut 30 s, délibéré** sur le `CONNECT_TIMEOUT` de l'hôte Claude Code : un serveur plus lent que le cutoff de l'hôte est un repli **effectivement absent**, pas un repli lent (`--timeout` pour sonder plus long).
 
@@ -118,7 +134,9 @@ python <roo-extensions>/scripts/diagnostic/check-deny-fallback.py --workspace <c
 
 | Suite | Ce qu'elle garde | Job CI |
 |---|---|---|
-| `--selftest` (dans le script) | 27 scénarios avec handshake réel contre un fake serveur MCP : ok / drapeau-ignoré / sans-config / deny-forme-spec / disabled-seat / disabled-seat-autre-graphie / entrée-étrangère-ignorée / scope-local-autre-graphie / inert / serveur-mort / autre-deny ; #5365 : sans-décision (conduite d'origine) / décision consignée / décision + finding muet / décision d'un autre siège ou workspace / fichier de décisions illisible / entrée invalide / fichier absent ; #5920 : un nom de workspace sans séparateur est refusé / un besoin non mesuré ne se résume jamais par `[CLEAN]` | via wrapper |
+| `--selftest` (dans le script) | 30 scénarios avec handshake réel contre un fake serveur MCP : ok / drapeau-ignoré / sans-config / deny-forme-spec / disabled-seat / disabled-seat-autre-graphie / entrée-étrangère-ignorée / scope-local-autre-graphie / **coupe sur intention (`deniedMcpServers`) / entrée de coupe non lue rapportée / fichier de coupes illisible** / inert / serveur-mort / autre-deny ; #5365 : sans-décision (conduite d'origine) / décision consignée / décision + finding muet / décision d'un autre siège ou workspace / fichier de décisions illisible / entrée invalide / fichier absent ; #5920 : un nom de workspace sans séparateur est refusé / un besoin non mesuré ne se résume jamais par `[CLEAN]` | via wrapper |
+| `scripts/diagnostic/denied_mcp_servers.py --selftest` | le lecteur partagé : clé absente / `serverName` lu et sa source nommée / les deux scopes cumulent leurs sources / formes `serverCommand` et `serverUrl` rapportées / forme inconnue / conteneur non-liste / fichier illisible | statique (`unittest discover`) |
+| `scripts/testing/python/test_denied_mcp_servers.py` | le test d'entrée de #6089 : sur home et projet temporaires, la clé **absente** donne la réponse d'aujourd'hui **octet pour octet** (golden) ; la clé présente donne `DENIED` / `FALLBACK-DISABLED-SEAT` / `REQUIRED_DENIED`, chacun avec le fichier nommé ; une entrée d'une autre forme est rapportée par les trois organes | statique (`unittest discover`) |
 | `scripts/testing/python/test_check_deny_fallback.py` | selftest passe + surface CLI + le fichier de décisions livré se charge et ne ferme que des outils de la carte ; #5920 : le CLI refuse un nom de workspace (exit 1, « attendu : un chemin », ni `[CLEAN]` ni `[UNMEASURED]`) / un chemin est accepté / un besoin non mesuré affiche `[INCOMPLETE]` | statique (`unittest discover`) |
 | `scripts/testing/unit/executor-preflight-deny-fallback.Tests.ps1` | câblage pré-vol : invocation `--workspace`, contrat exit 2, WARN jamais bloquant, relay skill+command ; #5365 : WARN sans `[ASK]` sur `[DECIDED]`, exception portée par le skill et la commande, fichier de décisions nommé par la sonde | unit-pester |
 
