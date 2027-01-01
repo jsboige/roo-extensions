@@ -540,9 +540,15 @@ function Get-MergeGateVerdict {
 
     # Un run par check suite, pas un par nom (revue 6433551996) : ne garder que le
     # plus récent par Name — id croissant, sinon started_at, sinon dernière entrée.
+    # #6071 : la cle est (workflow, nom) quand le workflow est connu. Un check
+    # relance par une version plus recente de lui-meme laisse DEUX lignes de meme
+    # nom dans le rollup : celle a lire est la DERNIERE. Deux jobs homonymes de deux
+    # workflows differents ne sont pas le meme check : les deux sont lus.
     $latestByName = @{}
     foreach ($c in @($Checks)) {
-        $n = "$($c.Name)"
+        $wfProp = $c.PSObject.Properties['WorkflowName']
+        $wfName = if ($wfProp -and $null -ne $wfProp.Value -and "$($wfProp.Value)" -ne '') { "$($wfProp.Value)" } else { '' }
+        $n = if ($wfName) { "$wfName|$($c.Name)" } else { "$($c.Name)" }
         if (-not $latestByName.ContainsKey($n)) { $latestByName[$n] = $c; continue }
         $p = $latestByName[$n]
         # $pRunId : PAS $pId — PowerShell est insensible à la casse, `$pId` est le
