@@ -1,9 +1,16 @@
 # Workflow de retrait d'un secret des traces
 
-**Version :** 1.6.0
+**Version :** 1.7.0
 **Origine :** 28/12/2026 — lane `myia-ai-01:LivresAgités` ; le jeton MCP actif est
 apparu en clair dans la sortie d'une commande de session (listage des routes REST
 `/mcp`). Organe : `scripts/security/secret-trace-workflow.py`.
+**1.7.0 :** 01/01/2027 — #6083, revue de la 1.6.0 : par empreinte seule, la valeur reprise
+d'un fichier n'était cherchée que dans les fichiers **déjà vus par les formes**, et la
+vérification relisait par les formes. Une valeur collée à un `_`, ou courte sans mot-clé
+devant, restait sur le disque et le verdict était « vérifié », code `6` (mesuré sur
+valeurs synthétiques : 2 et 3 occurrences laissées sur 4). Dès qu'un candidat répond, la
+valeur est maintenant **cherchée elle-même** sur toutes les surfaces demandées : le
+relevé compte juste, `--apply` retire tout, et la vérification lit la valeur.
 **1.6.0 :** 01/01/2027 — #6083, suite (demande de `myia-ai-01`, 01/01 13:24Z) : par
 empreinte seule, la limite était écrite dans le rapport et dans le JSON, mais le **code
 de sortie** restait `0` — un script lisait « 0 occurrence, 0 non mesuré » comme une
@@ -87,6 +94,10 @@ ce code serait une divergence de plus.
 | **valeur connue** (`--secret-file`) | la valeur elle-même : ses octets littéraux, plus sa forme échappée JSON (une transcription JSON la conserve ainsi). Recherche directe ; les formes génériques ne sont pas lancées — un candidat de forme ne compte que si son empreinte est celle de la valeur, c'est donc la valeur elle-même, déjà trouvée | 0,4 s |
 | **empreinte seule** (`--sha256`, `--md5`, ou un préfixe) | les formes génériques : hexadécimal 32–128 sans distinction de casse, alphanumérique 32–120, JWT, `clé = valeur` ; un candidat est retenu si son empreinte correspond | 8,3 s (≈ 9 Mo/s) ; en 1.6.0, po-2027, dossier réel de 1,37 Gio : 320,1 s (≈ 4,3 Mo/s), médiane de 3 tours, écart −0,3 % |
 
+- **Empreinte seule, valeur retrouvée** : dès qu'un candidat répond, la valeur est
+  reprise du fichier (jamais écrite) et cherchée elle-même partout ; le JSON dit
+  `method: "digest-then-value"`. Deux candidats différents pour une même empreinte :
+  aucun n'est choisi, le compte reste celui des formes et le relevé dit « partiel ».
 - **Limite déclarée** : par empreinte seule, une valeur dont la forme n'est pas dans la
   liste n'est **pas vue** — ni plus courte que 32 caractères. La sortie le dit (`LIMITE` en texte, `limits` en JSON) ; pour
   chercher la valeur elle-même, passer `--secret-file`. **La limite va aussi au code de
@@ -238,7 +249,7 @@ exposé — décision rotation-vs-risque-accepté à l'ayant-cause et au mainten
 ## 7. Tests
 
 `scripts/testing/python/test_secret_trace_workflow.py` et
-`…_snapshots.py` — **41 cas**, stdlib `unittest`,
+`…_snapshots.py` — **43 cas**, stdlib `unittest`,
 corps jetables, valeurs synthétiques ; le vrai script est lancé en sous-processus. Joué
 en CI par `python3 -m unittest discover -s scripts/testing/python` (job
 `scheduling-harness`). Chaque cas de la revue du 28/12 y est rejoué : valeur hors des

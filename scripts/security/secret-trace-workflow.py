@@ -44,7 +44,8 @@ Comment une occurrence est reconnue (depuis la revue du 28/12, PR #5909) :
   entier** ; 8 hex = un prefixe, et il faut le dire (`--sha256-prefix`). Avec
   `--apply`, la valeur est reprise du fichier lu (le candidat dont l'empreinte
   correspond) et part au delegue par l'environnement ; deux candidats distincts de
-  meme empreinte = refus, raison affichee. Un recompte a 0 rend le code `2`, jamais
+  meme empreinte = refus, raison affichee. Des qu'un candidat repond, releve compris,
+  c'est la valeur elle-meme qui est cherchee ensuite. Un recompte a 0 rend le code `2`, jamais
   `0` : les formes generiques sont tout ce qui a ete lu, et la limite va aussi au
   code de sortie et au JSON (`zero_is_proof`), pas seulement au rapport - un script
   ne lit pas ce 0 comme une preuve (#6083) ;
@@ -117,7 +118,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
@@ -734,6 +735,22 @@ def main(argv=None):
 
     results = [BUILDERS[name](args, target) for name in surfaces]
 
+    # Empreinte seule : des qu'un candidat repond, la valeur est connue, et c'est elle
+    # qui est cherchee. Les formes n'en voyaient qu'une partie (pas de valeur collee a
+    # un `_`, ni de valeur courte sans mot-cle devant) : le compte etait partiel, et
+    # `--apply` disait « plus aucune occurrence » de ce que les formes ne lisent pas.
+    recovered, why = None, None
+    if not target["needles"]:
+        seen = [hit for res in results for hit in res["hits"]]
+        if seen:
+            try:
+                recovered, why = recover_value(seen, target, args.shapes, args.block_bytes)
+            except OSError as exc:
+                why = "fichier illisible : %s" % (exc.strerror or exc.__class__.__name__)
+        if recovered is not None:
+            target = dict(target, value=recovered, needles=literal_needles(recovered))
+            results = [BUILDERS[name](args, target) for name in surfaces]
+
     # --- gesture local
     written = False
     apply_failed = False
@@ -742,7 +759,8 @@ def main(argv=None):
     if args.apply:
         traces = next((res for res in results if res["surface"] == "traces"), None)
         value = target.get("value")
-        value_source = "given" if value is not None else None
+        value_source = "recovered-from-traces" if recovered is not None else (
+            "given" if value is not None else None)
         if traces is None:
             apply_lines.append("-- caviardage non tente : surface traces non demandee")
         elif not traces["hits"]:
@@ -764,18 +782,12 @@ def main(argv=None):
                               "written_unverified": [], "undetermined": [], "not_reread": []}
             else:
                 if value is None:
-                    try:
-                        value, why = recover_value(traces["hits"], target, args.shapes, args.block_bytes)
-                    except OSError as exc:
-                        value, why = None, "fichier illisible : %s" % (exc.strerror or exc.__class__.__name__)
-                    if value is None:
-                        apply_lines.append("-- caviardage impossible : la valeur n'est pas connue "
-                                           "(empreinte seule) - %s" % why)
-                    else:
-                        value_source = "recovered-from-traces"
+                    apply_lines.append("-- caviardage impossible : la valeur n'est pas connue "
+                                       "(empreinte seule) - %s" % why)
+                else:
+                    if recovered is not None:
                         apply_lines.append("-- empreinte seule : valeur reprise des traces lues "
                                            "(jamais ecrite), passee au delegue par l'environnement")
-                if value is not None:
                     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
                     manifest = Path(args.manifest) if args.manifest else (
                         Path(os.environ.get("TEMP", ".")) / ("secret-trace-workflow-%s.json" % stamp))
@@ -857,7 +869,12 @@ def main(argv=None):
     # Empreinte seule : seules les formes generiques sont reconnues. Une valeur dont
     # la forme n'est pas dans la liste n'est pas vue - c'est ecrit, jamais passe sous
     # silence ; la valeur elle-meme ne se cherche qu'avec --secret-file.
-    if target["needles"]:
+    if recovered is not None:
+        method = "digest-then-value"
+        limits = ["valeur reprise des traces par son empreinte, puis cherchee elle-meme : un prefixe "
+                  "de 8 hex peut tomber sur un autre candidat de meme forme - preferer 16 hex ou "
+                  "plus, ou --secret-file"]
+    elif target["needles"]:
         method, limits = "literal-value", []
     else:
         method = "digest-only"
@@ -866,10 +883,8 @@ def main(argv=None):
                   "plus, JWT, « cle = valeur » ; une valeur plus courte ou d'une autre forme "
                   "n'est pas vue, et 0 occurrence n'est pas une preuve (code de sortie 2, "
                   "`zero_is_proof` faux) - passer --secret-file pour chercher la valeur elle-meme"]
-        if apply_info is not None and apply_info.get("value_source") == "recovered-from-traces":
-            limits.append("valeur reprise des traces par son empreinte : un prefixe de 8 hex peut "
-                          "tomber sur un autre candidat de meme forme - preferer 16 hex ou plus, "
-                          "ou --secret-file")
+        if why:
+            limits.append("compte par les formes seules, donc partiel : %s" % why)
 
     if args.json:
         report = {
