@@ -9539,12 +9539,218 @@ for (const [name, command] of P5912E_SH) {
   check("#5912 E motif : ni la variable tapee ni sa valeur", !/X_TOKEN/.test(refused.stderr), JSON.stringify(refused.stderr));
 }
 
+// --- #6035 : `gh auth token` est une LECTURE NOMMEE de secret ----------------
+// La sortie standard de `gh auth token` (et de `gh auth status --show-token`)
+// porte le jeton, comme `printenv GH_TOKEN` : la garde refuse quand la valeur
+// s'affiche, l'accepte rangee, passee a un programme, comptee, reduite a une
+// empreinte ou jetee. Mesures : rejeu des commandes reelles d'un siege (53 766
+// textes, 48 156 portant une lecture gh) ; les formes d'ici sont synthetiques
+// (compte `lecompte`), jamais un jeton reel.
+const D6035_SH = [
+  ["seule", "gh auth token"],
+  ["seule, avec un compte", "gh auth token --user lecompte"],
+  ["les premieres lignes", "gh auth token | head -5"],
+  ["tronquee a 50", "gh auth token | head -c 50"],
+  ["tronquee a 4", "gh auth token --user lecompte | head -c 4"],
+  ["debut coupe", "gh auth token --user lecompte | cut -c1-6"],
+  ["etat avec le jeton", "gh auth status --show-token"],
+  ["etat avec le jeton, option courte", "gh auth status -t"],
+  ["etat avec le jeton, hote par la forme courte", "gh auth status -h github.com --show-token"],
+  ["etat avec le jeton, hote par la forme courte et option courte", "gh auth status -a -h github.com -t"],
+  ["etat avec le jeton, en JSON", "gh auth status --json hosts --show-token"],
+  ["seule, hote par la forme courte", "gh auth token -h github.com"],
+  ["seule, hote par la forme courte, avec un compte", "gh auth token -h github.com --user lecompte"],
+  ["tronquee a 6, hote par la forme courte", "gh auth token -h github.com | cut -c1-6"],
+  ["ecrit dans un fichier, hote par la forme courte", "gh auth status -h github.com --show-token > jeton.txt"],
+  ["refus conservateur : le compte tape est une expansion", "X=$(gh auth token --user \"$(whoami)\")"],
+  ["refus conservateur : tuyau qui garde la valeur dans la capture, puis longueur", "X=$(gh auth token --user lecompte | grep .); echo \"n=${#X}\""],
+  ["refus conservateur : huit caracteres du jeton ecrits dans un fichier", "X=$(gh auth token --user lecompte | head -c 8 > /tmp/p.txt); echo ok"],
+  ["refus conservateur : affectation seule dans une capture montree", "echo \"x: $(X=$(gh auth token --user lecompte))\""],
+  ["refus conservateur : lecture dans un processeur de substitution, passee a un script", "GH_TOKEN=$(cat <(gh auth token --user lecompte)) python x.py"],
+  ["ecrit dans un fichier", "gh auth token > jeton.txt"],
+  ["ecrit dans un fichier par tee, erreurs incluses", "gh auth token --user lecompte 2>&1 | tee .tmp/t.txt"],
+  ["montre dans une chaine", "echo \"jeton=$(gh auth token)\""],
+  ["montre dans une chaine, tronquee", "echo \"jeton=$(gh auth token --user lecompte | head -c 30)\""],
+  ["range puis montre", "T=$(gh auth token --user lecompte); echo \"$T\""],
+  ["range sous substitution citee puis montre", "T=\"$(gh auth token --user lecompte)\"; echo \"$T\""],
+  ["prefixe du jeton range, montre", "T=$(gh auth token); echo \"prefix: ${T:0:6} len=${#T}\""],
+  ["sort de la capture vers les erreurs", "X=$(gh auth token --user lecompte 1>&2)"],
+  ["sort de la capture citee vers les erreurs", "X=\"$(gh auth token --user lecompte 1>&2)\""],
+  ["sort de la capture vers les erreurs, forme courte", "X=$(gh auth token --user lecompte >&2)"],
+  ["sort de la capture vers la sortie d'erreur", "X=$(gh auth token --user lecompte > /dev/stderr)"],
+  ["ecrit depuis la capture", "X=$(gh auth token --user lecompte > /tmp/t.txt)"],
+  ["erreurs puis sortie, inversees dans la capture", "X=$(gh auth token --user lecompte 2>&1 1>&2)"],
+  ["copie ecrite dans la capture", "X=$(gh auth token --user lecompte | tee /tmp/t.txt)"],
+  ["capture passee a cat", "X=$(gh auth token --user lecompte | cat)"],
+  ["lecture rangee et renvoyee aux erreurs devant gh", "GH_TOKEN=$(gh auth token --user lecompte 1>&2) gh api x"],
+  ["prefixe d'affectation, puis la variable montree", "out=$(GH_TOKEN=$(gh auth token --user lecompte); echo \"$GH_TOKEN\"); echo \"$out\""],
+  ["dans un interprete du corps", "s=$(GH_TOKEN=$(gh auth token) sh -c 'echo \"$GH_TOKEN\"'); echo \"$s\""],
+  ["transport par une lecture nommee", "out=$(X=$(gh auth token --user lecompte) printenv X); echo \"$out\""],
+  ["transport par set", "out=$(X=$(gh auth token --user lecompte) set); echo \"$out\""],
+  ["capture englobante d'une nouvelle lecture", "out=$(GH_TOKEN=$(gh auth token --user lecompte) gh auth token); echo \"$out\""],
+  ["transport vers un second nom", "X=$(gh auth token --user lecompte) Y=$X; echo \"$Y\""],
+  ["exporte puis montre", "export GH_TOKEN=$(gh auth token --user lecompte) PYTHONUTF8=1; echo \"$GH_TOKEN\""],
+  ["copie du prefixe, montree", "GH_TOKEN=$(gh auth token --user lecompte) B=\"$GH_TOKEN\"; echo \"$B\""],
+  ["seconde commande du corps cite", "TOK=\"$(gh auth token --user lecompte)\"; who=\"$(GH_TOKEN=\"$TOK\" gh api user --jq .login; echo \"$GH_TOKEN\")\"; echo \"who=$who\""],
+  ["gh relit le jeton dans le corps cite", "TOK=\"$(gh auth token --user lecompte)\"; who=\"$(GH_TOKEN=\"$TOK\" gh auth token)\"; echo \"who=$who\""],
+  ["gh montre l'etat dans le corps cite", "TOK=\"$(gh auth token --user lecompte)\"; who=\"$(GH_TOKEN=\"$TOK\" gh auth status -t)\"; echo \"who=$who\""],
+  ["filtre jq qui lit l'environnement", "TOK=\"$(gh auth token --user lecompte)\"; who=\"$(GH_TOKEN=\"$TOK\" gh api user --jq '$ENV.GH_TOKEN')\"; echo \"who=$who\""],
+  ["gh remet le jeton a git", "TOK=\"$(gh auth token --user lecompte)\"; who=\"$(GH_TOKEN=\"$TOK\" gh auth git-credential get)\"; echo \"who=$who\""],
+  ["programme autre que gh dans le corps cite", "TOK=\"$(gh auth token --user lecompte)\"; who=\"$(GH_TOKEN=\"$TOK\" python x.py)\"; echo \"who=$who\""],
+  ["transport vers un second nom, puis le jeton montre", "TOK=\"$(gh auth token --user lecompte)\"; T2=\"$TOK\"; who=\"$(GH_TOKEN=\"$T2\" gh api user --jq .login)\"; echo \"who=$who\"; echo \"tok=$TOK\""],
+  ["apres le controle d'identite, le prefixe montre", "TOK=\"$(gh auth token --user lecompte)\"; who=\"$(GH_TOKEN=\"$TOK\" gh api user --jq .login)\"; echo \"who=$who\"; echo \"p=${TOK:0:6}\""],
+  ["lecture derriere une option globale de gh", "TOK=\"$(gh auth token --user lecompte)\"; who=\"$(GH_TOKEN=\"$TOK\" gh --hostname ghe.x auth token)\"; echo \"who=$who\""],
+  ["extension gh dans le corps cite", "TOK=\"$(gh auth token --user lecompte)\"; who=\"$(GH_TOKEN=\"$TOK\" gh extension exec x --jq .login)\"; echo \"who=$who\""],
+  ["derriere son enveloppe, seule", "env -u GH_TOKEN gh auth token"],
+  ["les options globales de gh", "gh --hostname github.com auth token"],
+  ["programme cite", "\"gh\" auth token"],
+  ["capture citee, tronquee", "X=\"$(gh auth token | head -c 20)\""],
+  ["accents graves, sortie vers les erreurs", "X=`gh auth token --user lecompte 1>&2`"],
+  ["accents graves cites, sortie vers les erreurs", "X=\"`gh auth token --user lecompte 1>&2`\""],
+];
+const P6035_SH = [
+  ["rangee", "X=$(gh auth token --user lecompte)"],
+  ["exportee, sous substitution citee avec redirection d'erreur", "export X=\"$(gh auth token --user lecompte 2>/dev/null)\"; gh api user"],
+  ["passee a gh par le prefixe d'affectation", "GH_TOKEN=$(gh auth token --user lecompte) gh api user --jq .login"],
+  ["comptee", "gh auth token --user lecompte | wc -c"],
+  ["empreinte sha256", "gh auth token --user lecompte | sha256sum"],
+  ["empreinte md5", "gh auth token --user lecompte | md5sum"],
+  ["jetee", "gh auth token --user lecompte > /dev/null"],
+  ["l'aide", "gh auth token --help"],
+  ["l'aide apres l'option du jeton", "gh auth status -t --help"],
+  ["l'etat, sans le jeton", "gh auth status"],
+  ["l'etat, hote par la forme courte, sans le jeton", "gh auth status -h github.com"],
+  ["l'etat en JSON, sans le jeton", "gh auth status --json hosts"],
+  ["l'option du jeton avant la sous-commande : gh la refuse", "gh -t auth status"],
+  ["comptee, hote par la forme courte", "gh auth token -h github.com | wc -c"],
+  ["l'etat avec le jeton, hote par la forme courte, comptee", "gh auth status -h github.com --show-token | wc -c"],
+  ["capture : l'etat avec le jeton range, puis longueur", "X=$(gh auth status -h github.com --show-token); echo \"${#X}\""],
+  ["sortie de la capture vers les erreurs, puis comptee : la capture n'a pas de sortie propre", "X=$(gh auth token --user lecompte) 1>&2 | wc -c"],
+  ["devant time, la capture ne garde que la sortie de echo", "out=$(time GH_TOKEN=$(gh auth token --user lecompte); echo ok); echo \"$out\""],
+  ["capture : sortie jetee", "X=$(gh auth token --user lecompte > /dev/null)"],
+  ["capture : erreurs dans la sortie", "X=$(gh auth token --user lecompte 2>&1)"],
+  ["capture : erreurs jetees", "X=$(gh auth token --user lecompte 2>/dev/null)"],
+  ["capture : comptee", "X=$(gh auth token --user lecompte | wc -c)"],
+  ["capture : tronquee", "X=$(gh auth token --user lecompte | head -c 10)"],
+  ["capture : empreinte", "X=$(gh auth token --user lecompte | sha256sum)"],
+  ["capture : nombre de lignes", "X=$(gh auth token --user lecompte | grep -c .)"],
+  ["capture fermee, sortie d'une commande SUIVANTE dans un fichier", "X=$(gh auth token --user lecompte) > /tmp/y; echo ok"],
+  ["capture fermee, sortie de l'affectation vers les erreurs", "X=$(gh auth token --user lecompte) 1>&2; echo ok"],
+  ["capture : comptee, le compte ecrit", "X=$(gh auth token --user lecompte | wc -c > /tmp/y)"],
+  ["capture non fermee : rien ne s'execute", "X=$(gh auth token --user lecompte 1>&2"],
+  ["lecture rangee puis ecriture de reponse dans un fichier", "GH_TOKEN=$(gh auth token --user lecompte) gh issue view 7 > .tmp/x.txt 2>&1; head -60 .tmp/x.txt"],
+  ["exportee, puis sortie d'un script dans un fichier", "export GH_TOKEN=$(gh auth token --user lecompte); python x.py > .tmp/o.txt"],
+  ["idiome de la flotte : capture englobante montree", "out=$(GH_TOKEN=$(gh auth token --user lecompte) gh pr view 7 --json title); echo \"$out\""],
+  ["idiome de la flotte : sous substitution citee", "out=$(GH_TOKEN=\"$(gh auth token --user lecompte)\" gh pr view 7 --json title); echo \"$out\""],
+  ["idiome dans une boucle, compte en variable", "for u in a b; do echo \"$u: $(GH_TOKEN=\"$(gh auth token -u $u)\" gh api rate_limit --jq .rate.remaining)\"; done"],
+  ["derriere command, dans une fonction", "gh() { GH_TOKEN=\"$(command gh auth token -u lecompte)\" command gh \"$@\"; }; gh api user"],
+  ["derriere env -u", "export GH_TOKEN=$(env -u GH_TOKEN gh auth token --user lecompte); gh api user"],
+  ["alternative dans la capture", "export GH_TOKEN=$(gh auth token -u lecompte 2>/dev/null || echo \"$GH_TOKEN\"); gh api user"],
+  ["passee a un script par le prefixe", "GH_TOKEN=$(env -u GH_TOKEN gh auth token --user lecompte) PYTHONUTF8=1 python scripts/check_pr_perimeter.py 3"],
+  ["passee a gh par l'entree standard", "gh auth token | gh secret set X_TOKEN --repo a/b"],
+  ["sous bash -c, longueur", "bash -c 'T=$(gh auth token); echo ${#T}'"],
+  ["sous bash -c, passee a gh", "bash -c 'GH_TOKEN=$(gh auth token) gh api user'"],
+  ["passee a curl par le prefixe", "GH_TOKEN=$(gh auth token) curl -s -H \"Authorization: Bearer $GH_TOKEN\" https://h/x"],
+  ["devant time, sortie dans un fichier", "time GH_TOKEN=$(gh auth token --user lecompte) gh api user > .tmp/u.txt 2> .tmp/u.err; echo \"rc=$?\""],
+  ["alternative entre deux lectures", "TOKEN=$(gh auth token -u lecompte 2>/dev/null || gh auth token); GH_TOKEN=\"$TOKEN\" gh api user --jq .login 2>&1 | head -5"],
+  ["compte dans une boucle, en argument", "for s in queued; do echo $s $(GH_TOKEN=$(gh auth token --user lecompte) gh api \"repos/a/b/actions/runs?status=$s\" --jq .total_count); done"],
+  ["export d'une liste, puis lecture passee a gh", "export GH_TOKEN=$(false 2>/dev/null; gh auth token --user lecompte) && for r in 1 2; do gh api \"repos/a/b/actions/runs/$r\" --jq .status 2>&1 | head -20; done"],
+  ["exportee, puis passee a un script", "export GH_TOKEN=$(gh auth token --user lecompte) PYTHONUTF8=1; python x.py"],
+  ["controle d'identite, entre guillemets", "TOK=\"$(gh auth token --user lecompte)\"; who=\"$(GH_TOKEN=\"$TOK\" gh api user --jq .login)\"; echo \"who=$who\""],
+  ["controle d'identite, avant une ecriture publique", "TOK=\"$(gh auth token --user lecompte)\"; who=\"$(GH_TOKEN=\"$TOK\" gh api user --jq .login)\"; [ \"$who\" = lecompte ] || { echo \"mauvais compte\"; exit 1; }; GH_TOKEN=\"$TOK\" gh pr comment 1 --body-file .tmp/b.md"],
+  ["controle d'identite, selon la presence du jeton", "T=\"$(gh auth token -u lecompte 2>/dev/null)\"; if [ -z \"$T\" ]; then echo absent; else L=\"$(GH_TOKEN=\"$T\" gh api user --jq .login 2>&1)\"; echo \"login=$L\"; fi"],
+  ["controle d'identite, derriere une enveloppe", "TOK=\"$(gh auth token --user lecompte)\"; who=\"$(GH_TOKEN=\"$TOK\" timeout 30 gh api user --jq .login 2>&1)\"; echo \"who=$who\""],
+  ["controle d'identite, par un second nom", "TOK=\"$(gh auth token --user lecompte)\"; T2=\"$TOK\"; who=\"$(GH_TOKEN=\"$T2\" gh api user --jq .login)\"; echo \"who=$who\"; echo \"len=${#TOK}\""],
+  ["controle d'identite, sous un nom sans clause secrete", "TOK=\"$(gh auth token --user lecompte)\"; who=\"$(X=\"$TOK\" gh api user --jq .login)\"; echo \"who=$who\""],
+  ["controle d'identite, reponse dans un fichier", "TOK=\"$(gh auth token --user lecompte)\"; who=\"$(GH_TOKEN=\"$TOK\" gh api user --jq .login)\"; printf '%s\\n' \"$who\" > .tmp/who.txt; cat .tmp/who.txt"],
+  ["controle d'identite, en accents graves", "TOK=\"$(gh auth token --user lecompte)\"; who=\"`GH_TOKEN=\"$TOK\" gh api user --jq .login`\"; echo \"who=$who\""],
+  ["controle d'identite, sous une capture englobante", "who=$(TOK=\"$(gh auth token --user lecompte)\"; GH_TOKEN=\"$TOK\" gh api user --jq .login); echo \"who=$who\""],
+  ["controle d'identite, puis jeton vide", "TOK=\"$(gh auth token --user lecompte)\"; who=\"$(GH_TOKEN=\"$TOK\" gh api user --jq .login)\"; unset TOK; echo \"who=$who\""],
+  ["compte d'un jeton range, dans une boucle", "for n in 1 2; do N=$(gh auth token --user lecompte | wc -c); echo \"n=$N\"; done"],
+  ["transport vers un second nom, puis passee a gh", "X=$(gh auth token --user lecompte); Y=$X; GH_TOKEN=\"$Y\" gh api user --jq .login"],
+];
+const D6035_PS = [
+  ["seule", "gh auth token"],
+  ["seule, avec un compte", "gh auth token --user lecompte"],
+  ["les premieres lignes", "gh auth token | Select-Object -First 5"],
+  ["etat avec le jeton", "gh auth status --show-token"],
+  ["etat avec le jeton, option courte", "gh auth status -t"],
+  ["etat avec le jeton, hote par la forme courte", "gh auth status -h github.com --show-token"],
+  ["etat avec le jeton, hote par la forme courte et option courte", "gh auth status -a -h github.com -t"],
+  ["etat avec le jeton, en JSON", "gh auth status --json hosts --show-token"],
+  ["seule, hote par la forme courte", "gh auth token -h github.com"],
+  ["seule, hote par la forme courte, avec un compte", "gh auth token -h github.com --user lecompte"],
+  ["operateur d'appel", "& gh auth token --user lecompte"],
+  ["range puis montre", "$t = gh auth token --user lecompte; $t"],
+  ["montre par Write-Output", "Write-Output (gh auth token --user lecompte)"],
+  ["une portion", "$x = (gh auth token --user lecompte).Substring(0,6); \"prefix=$x\""],
+];
+const P6035_PS = [
+  ["rangee", "$t = gh auth token --user lecompte"],
+  ["rangee, entre parentheses", "$t = (gh auth token --user lecompte)"],
+  ["longueur", "$n = (gh auth token --user lecompte).Length"],
+  ["jetee", "gh auth token --user lecompte | Out-Null"],
+  ["l'etat, sans le jeton", "gh auth status"],
+  ["l'etat, hote par la forme courte, sans le jeton", "gh auth status -h github.com"],
+  ["l'etat en JSON, sans le jeton", "gh auth status --json hosts"],
+  ["l'aide", "gh auth token --help"],
+  ["l'aide apres l'option du jeton", "gh auth status -t --help"],
+  ["longueur, hote par la forme courte", "(gh auth token -h github.com).Length"],
+  ["rangee, puis longueur, hote par la forme courte", "$t = gh auth status -h github.com --show-token; \"len=$($t.Length)\""],
+  ["dans un en-tete", "$h = @{ Authorization = \"Bearer $(gh auth token)\" }; Invoke-RestMethod -Headers $h -Uri https://h/x"],
+  ["un texte qui parle de la commande", "\"=== gh auth token --user lecompte ===\"; $t = gh auth token --user lecompte"],
+];
+for (const [name, command] of D6035_SH) {
+  deny("#6035 Bash : " + name, "Bash", { command });
+}
+for (const [name, command] of P6035_SH) {
+  pass("#6035 Bash : " + name, "Bash", { command });
+}
+for (const [name, command] of D6035_PS) {
+  deny("#6035 PowerShell : " + name, "PowerShell", { command });
+}
+for (const [name, command] of P6035_PS) {
+  pass("#6035 PowerShell : " + name, "PowerShell", { command });
+}
+
+// Le motif de refus donne des formes a copier : chacune, son nom rempli, doit passer.
+{
+  const refused = deny("#6035 motif : la lecture du jeton de gh", "Bash", { command: "gh auth token --user lecompte" });
+  const forms = [
+    "gh auth token --user <compte> | wc -c      # une presence et une longueur, sans le jeton",
+    "gh auth status                             # le compte et son etat ; gh y masque le jeton",
+  ];
+  for (const form of forms) {
+    check("#6035 motif : la forme y figure telle quelle : " + form, refused.stderr.includes(form), JSON.stringify(refused.stderr));
+  }
+  check("#6035 motif : ni le compte tape ni le jeton", !/lecompte/.test(refused.stderr), JSON.stringify(refused.stderr));
+}
+{
+  const refused = deny("#6035 motif PowerShell : la lecture du jeton de gh", "PowerShell", { command: "gh auth token --user lecompte" });
+  const forms = [
+    "gh auth status                                                  # le compte et son etat ; gh y masque le jeton",
+  ];
+  for (const form of forms) {
+    check("#6035 motif PowerShell : la forme y figure telle quelle : " + form, refused.stderr.includes(form), JSON.stringify(refused.stderr));
+  }
+  check("#6035 motif PowerShell : ni le compte tape ni le jeton", !/lecompte/.test(refused.stderr), JSON.stringify(refused.stderr));
+}
+
 // LIMITES CONNUES, mesurees sur 1 383 034 commandes de la flotte : rares ou absentes. Les
 // figer dit ce que la garde ne voit pas ; un correctif futur les fera basculer.
 pass("LIMITE CONNUE : #5912 E : expansion indirecte", "Bash", { command: "v=X_KEY; echo \"${!v}\"" });
 pass("LIMITE CONNUE : #5912 E : here-document ecrit dans un fichier", "Bash", { command: "cat > a.txt <<EOF\n$(printenv X_KEY)\nEOF" });
 pass("LIMITE CONNUE : #5912 E : un interpreteur qui lit l'environnement", "Bash", { command: "node -e \"console.log(process.env)\"" });
 deny("LIMITE CONNUE : #5912 E : la valeur rangee par un if (refus a tort)", "PowerShell", { command: "$c = if ($env:X_TOKEN) { $env:X_TOKEN } else { 'n' }" });
+// #6035 : ce que la garde ne voit pas encore -- mesure sur le corpus d'un siege
+// (rejeu main contre branche : 259 verdicts changes, tous lus) et sur les formes
+// synthetiques. Un correctif futur les fera basculer.
+pass("LIMITE CONNUE : #6035 : watch relance la lecture et l'affiche", "Bash", { command: "watch gh auth token" });
+pass("LIMITE CONNUE : #6035 : script affiche la lecture", "Bash", { command: "script -q /dev/null gh auth token" });
+pass("LIMITE CONNUE : #6035 : l'aide-depot de gh rend la ligne password", "Bash", { command: "gh auth git-credential get" });
+pass("LIMITE CONNUE : #6035 : l'aide-depot de gh, action lue sur l'entree", "Bash", { command: "printf 'protocol=https\\nhost=github.com\\n\\n' | gh auth git-credential get" });
+pass("LIMITE CONNUE : #6035 : git credential fill rend le jeton", "Bash", { command: "git credential fill" });
+pass("LIMITE CONNUE : #6035 : un filtre jq lit l'environnement du processus", "Bash", { command: "TOK=$(gh auth token --user lecompte); GH_TOKEN=$TOK gh api user --jq '$ENV.GH_TOKEN'" });
 
 console.log(
   failures === 0
