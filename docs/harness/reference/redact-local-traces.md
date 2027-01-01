@@ -21,7 +21,7 @@ Au-delà de `--stream-above-mb` (64 Mo par défaut), un fichier passe par le **c
 
 Il ne supprime rien et ne chiffre rien — **aucun enregistrement, message ni fichier n'est retiré** : une ligne de transcript retirée brise la chaîne de la conversation (purge de transcripts = autre décision). Un passage ne retire pas pour autant la valeur d'une copie qu'il n'a pas vue : le manifeste dit ce qui a été traité et ce qui a été refusé.
 
-Les deux dossiers latéraux (`--rehearse`, `--backup-dir`) doivent être **vides ou absents**, **hors des cibles** et **hors de tout dossier de travail git** : ils portent des copies, donc des valeurs ; un `git add -A` y embarquerait les valeurs. Un dossier latéral plein est refusé (un passage, un dossier).
+Les deux dossiers latéraux (`--rehearse`, `--backup-dir`) doivent être **vides ou absents**, **hors des cibles** et **hors de tout dossier de travail git** : ils portent des copies, donc des valeurs ; un `git add -A` y embarquerait les valeurs. Un dossier latéral plein est refusé (un passage, un dossier). Le créer d'avance ne change rien au refus d'un dossier situé dans un dépôt : le prendre ailleurs, par exemple sous `~/.roo-state-manager/preop-backup/`.
 
 ## Usage
 

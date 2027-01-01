@@ -1355,6 +1355,8 @@ class OrganTestCase(unittest.TestCase):
             (target, "n'est pas un dossier"),
             (self.corpus / "interieur", "chevauche une cible"),
             (inside_repo, "dossier de travail git"),
+            # Absent dans un depot : meme motif, pas « git indisponible » (po-2025, #5917).
+            (repo / "absent" / "copies", "dossier de travail git"),
         ]
         for side, needle in cases:
             for flag in ("--rehearse", "--backup-dir"):
