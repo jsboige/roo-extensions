@@ -44,7 +44,10 @@ Comment une occurrence est reconnue (depuis la revue du 28/12, PR #5909) :
   entier** ; 8 hex = un prefixe, et il faut le dire (`--sha256-prefix`). Avec
   `--apply`, la valeur est reprise du fichier lu (le candidat dont l'empreinte
   correspond) et part au delegue par l'environnement ; deux candidats distincts de
-  meme empreinte = refus, raison affichee ;
+  meme empreinte = refus, raison affichee. Un recompte a 0 rend le code `2`, jamais
+  `0` : les formes generiques sont tout ce qui a ete lu, et la limite va aussi au
+  code de sortie et au JSON (`zero_is_proof`), pas seulement au rapport - un script
+  ne lit pas ce 0 comme une preuve (#6083) ;
 * **gros fichiers** : lus par blocs avec chevauchement (aucune taille n'est sautee) ;
   le delegue a sa propre borne (64 Mo) - `--max-size-mb` lui en transmet une autre ;
   au-dela de son seuil de flux (64 Mo) il lit, ecrit et relit un fichier par blocs,
@@ -79,9 +82,9 @@ Codes de sortie :
 
 | Code | Sens |
 |---|---|
-| `0` | aucune occurrence, et tout ce qui a ete demande a ete lu |
+| `0` | aucune occurrence, et tout ce qui a ete demande a ete lu : la valeur elle-meme a ete cherchee (`--secret-file`) |
 | `1` | usage : argument manquant ou illisible |
-| `2` | rien trouve dans ce qui a ete lu, mais au moins un element n'a pas ete mesure (nomme) |
+| `2` | rien trouve dans ce qui a ete lu, mais au moins un element n'a pas ete mesure (nomme) - par empreinte seule, TOUJOURS : une valeur de forme inconnue n'est pas vue |
 | `3` | occurrences trouvees sur une surface possedee, rien n'a ete ecrit |
 | `4` | occurrences dans une surface qu'on ne possede pas : decision du proprietaire requise |
 | `5` | `--apply` demande, geste delegue en echec ou verification en echec : la sauvegarde du caviardage doit etre restituee |
@@ -114,7 +117,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
@@ -593,7 +596,7 @@ def print_plan(results):
         print("-- %s : %s" % (res["surface"], spec["gesture"]))
 
 
-def print_summary(results, code):
+def print_summary(results, code, digest_only):
     files = sum(res["scanned"] for res in results)
     unmeasured = unmeasured_items(results)
     print("=== bilan ===")
@@ -602,11 +605,15 @@ def print_summary(results, code):
     if code == 0:
         print("aucune occurrence : tout ce qui a ete demande a ete lu")
     elif code == 2:
-        print("aucune occurrence dans ce qui a ete lu ; %d element(s) non mesure(s) - "
-              "voir NON MESURE ci-dessus" % len(unmeasured))
+        if unmeasured:
+            print("aucune occurrence dans ce qui a ete lu ; %d element(s) non mesure(s) - "
+                  "voir NON MESURE ci-dessus" % len(unmeasured))
+        if digest_only:
+            print("0 par empreinte seule n'est pas une preuve : une valeur de forme inconnue n'est "
+                  "pas vue - voir LIMITE ; pour chercher la valeur elle-meme : --secret-file")
 
 
-def exit_code(results, written, apply_failed):
+def exit_code(results, written, apply_failed, digest_only=False):
     if apply_failed:
         return 5
     if any(not res["owned"] and res["hits"] for res in results):
@@ -617,7 +624,11 @@ def exit_code(results, written, apply_failed):
         return 6
     if unmeasured_items(results):
         return 2
-    return 0
+    # Par empreinte seule, « 0 » n'est dit que des formes generiques. Cette limite
+    # etait ecrite dans le rapport et le code restait 0 : sur un vrai siege, neuf
+    # fichiers porteurs ont repondu « 0 occurrence, code 0 » (#6083). Elle va aussi
+    # au code de sortie - un script ne lit pas ce 0 comme une preuve.
+    return 2 if digest_only else 0
 
 
 # --------------------------------------------------------------------------- CLI
@@ -839,7 +850,8 @@ def main(argv=None):
                     else:
                         apply_failed = True
 
-    code = exit_code(results, written, apply_failed)
+    digest_only = not target["needles"]
+    code = exit_code(results, written, apply_failed, digest_only)
     unmeasured = unmeasured_items(results)
 
     # Empreinte seule : seules les formes generiques sont reconnues. Une valeur dont
@@ -849,9 +861,11 @@ def main(argv=None):
         method, limits = "literal-value", []
     else:
         method = "digest-only"
-        limits = ["empreinte seule : seules les formes generiques sont reconnues ; une valeur "
-                  "de forme inconnue n'est pas vue - passer --secret-file pour la chercher "
-                  "elle-meme"]
+        limits = ["empreinte seule : seules les formes generiques sont reconnues - hexadecimal "
+                  "de 32 caracteres ou plus sans distinction de casse, alphanumerique de 32 ou "
+                  "plus, JWT, « cle = valeur » ; une valeur plus courte ou d'une autre forme "
+                  "n'est pas vue, et 0 occurrence n'est pas une preuve (code de sortie 2, "
+                  "`zero_is_proof` faux) - passer --secret-file pour chercher la valeur elle-meme"]
         if apply_info is not None and apply_info.get("value_source") == "recovered-from-traces":
             limits.append("valeur reprise des traces par son empreinte : un prefixe de 8 hex peut "
                           "tomber sur un autre candidat de meme forme - preferer 16 hex ou plus, "
@@ -874,6 +888,9 @@ def main(argv=None):
                         "unmeasured": unmeasured},
             "exit_code": code,
             "method": method,
+            # Un 0 compte comme une preuve quand la valeur elle-meme a ete cherchee
+            # et que tout a ete lu (code 0) ; par empreinte seule, jamais.
+            "zero_is_proof": code == 0,
         }
         if limits:
             report["limits"] = limits
@@ -887,7 +904,7 @@ def main(argv=None):
         print_plan(results)
         for line in apply_lines:
             print(line)
-        print_summary(results, code)
+        print_summary(results, code, digest_only)
     return code
 
 

@@ -142,13 +142,15 @@ class SnapshotTestCase(unittest.TestCase):
         self.assertNotIn("snapshots_root", surface)
 
     def test_absent_snapshot_dir_is_not_an_unmeasured_item(self):
-        """Un poste sans dossier `file-history` : rien d'ajouté, rien de non mesuré."""
+        """Un poste sans dossier `file-history` : rien d'ajouté, rien de non mesuré. Le
+        code est 2, comme tout recompte à 0 par empreinte seule (#6083)."""
         self.snapshots.rmdir()
         self.history.rmdir()
         self.write(self.traces / "a.jsonl", FILLER)
         code, doc, surface = self.run_json("--sha256-prefix", PREFIX16, "--surface", "traces",
                                            at_home=True)
-        self.assertEqual(code, 0, doc)
+        self.assertEqual(code, 2, doc)
+        self.assertFalse(doc["zero_is_proof"], doc)
         self.assertEqual(doc["summary"], {"files_read": 1, "occurrences": 0, "unmeasured": []})
         self.assertNotIn("snapshots_root", surface)
 

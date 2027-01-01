@@ -25,14 +25,19 @@ n'est pas declare verifie.
 minuscules et la forme « alnum » demandait 40 caracteres. Une valeur de 32 hex en
 majuscules n'etait vue que par « cle = valeur », donc pas derriere un nom qui
 continue apres `API_KEY` : comptee 1 sur 2 sur un vrai siege, et `--apply` rendait
-« masque et verifie » avec la valeur encore la. Les cas jouent les trois contextes.
+« masque et verifie » avec la valeur encore la. Les cas jouent les trois contextes,
+puis l'autre sens (une empreinte ou un SHA de commit en majuscules n'est pas un faux
+positif, un champ `*_SHA256_8` n'est jamais masque), puis le code de sortie : par
+empreinte seule, un recompte a 0 rend 2 - la limite etait ecrite, le code restait 0.
 
 Stdlib `unittest` seulement, sans reseau : `unittest discover -s
 scripts/testing/python` tourne en CI sur ubuntu. Toutes les valeurs sont
 SYNTHETIQUES : des mots joints par des tirets (trop courts pour la forme « alnum »,
 pas hexadecimaux, jamais precedes d'un mot-cle), et des jetons construits par
 repetition - un hexadecimal de 64 (minuscules), un de 32 en majuscules ou de casse
-mixte, un alphanumerique de 36 qui n'est pas hexadecimal. Dans un corpus, un jeton
+mixte, un alphanumerique de 36 qui n'est pas hexadecimal ; des leurres construits de
+meme, une empreinte SHA-256 de 64 hex en majuscules et un SHA de commit de 40 hex en
+majuscules. Dans un corpus, un jeton
 suit soit un mot-cle (`OPENAI_API_KEY=`), soit un nom qui continue apres `API_KEY`
 (`VLLM_API_KEY_MEDIUM=`), que la forme « cle = valeur » ne lit pas.
 """
@@ -61,6 +66,8 @@ HEXISH = "ab12" * 16                                        # 64 hex : la forme 
 HEXISH_UPPER = "AB12" * 8                                    # 32 hex en majuscules (#6083)
 HEXISH_MIXED = "Ab12" * 8                                    # 32 hex sans casse uniforme (#6083)
 WORDISH = "Zz9-" * 9                                         # 36 alphanumeriques, pas hex (#6083)
+FINGERPRINT_UPPER = "FEDC" * 16                              # 64 hex en majuscules : une empreinte (#6083)
+COMMIT_UPPER = "9876" * 10                                   # 40 hex en majuscules : un SHA de commit (#6083)
 FILLER = "la trace du jour, 12:00, rien a signaler ici\n"   # ne produit aucun candidat
 NO_SUCH_PREFIX = "c0ffee00"                                 # prefixe absent des corpus
 
@@ -239,17 +246,38 @@ class WorkflowTestCase(unittest.TestCase):
         self.assertIn("occurrences : 3", out)
         self.assertNotIn(ODD, out + err)
 
-    def test_digest_only_declares_its_limit(self):
-        """Par empreinte seule, une forme inconnue n'est pas reconnue : c'est dit."""
+    def test_digest_only_declares_its_limit_in_the_report_and_in_the_exit_code(self):
+        """Par empreinte seule, une forme inconnue n'est pas reconnue : c'est dit - dans
+        le rapport, ET dans le code de sortie et le JSON (#6083). La ligne « limite »
+        etait ecrite depuis l'origine et le code restait 0 : sur un vrai siege, neuf
+        fichiers porteurs ont repondu « 0 occurrence, code 0, non mesure : 0 ». Un
+        recompte a 0 rend 2. La valeur cherchee elle-meme, 0 vaut 0."""
         self.write(self.traces / "a.txt", "valeur=%s\n" % ODD)
         digest = hashlib.sha256(ODD.encode("utf-8")).hexdigest()
-        code, doc = self.run_json("--sha256", digest, "--surface", "traces",
-                                  "--claude-root", self.traces)
-        self.assertEqual(doc["method"], "digest-only")
-        self.assertTrue(any("empreinte seule" in line for line in doc.get("limits", [])), doc)
+        for target in (("--sha256", digest), ("--sha256-prefix", digest[:16])):
+            with self.subTest(target=target[0]):
+                code, doc = self.run_json(*target, "--surface", "traces",
+                                          "--claude-root", self.traces)
+                self.assertEqual(code, 2, doc)
+                self.assertEqual(doc["method"], "digest-only")
+                self.assertFalse(doc["zero_is_proof"], doc)
+                self.assertEqual(doc["summary"]["unmeasured"], [])
+                self.assertTrue(any("empreinte seule" in line and "32" in line
+                                    and "pas une preuve" in line
+                                    for line in doc.get("limits", [])), doc)
         code, out, err = self.run_cli("--sha256", digest, "--surface", "traces",
                                       "--claude-root", self.traces)
+        self.assertEqual(code, 2, out + err)
         self.assertIn("LIMITE", out)
+        self.assertIn("n'est pas une preuve", out)
+        self.assertNotIn("aucune occurrence : tout ce qui a ete demande a ete lu", out)
+        # la valeur elle-meme, rien trouve, tout lu : 0 vaut 0
+        code, doc = self.run_json("--secret-file", self.secret_file(HEXISH), "--surface", "traces",
+                                  "--claude-root", self.traces)
+        self.assertEqual((code, doc["summary"]["occurrences"]), (0, 0), doc)
+        self.assertEqual(doc["method"], "literal-value")
+        self.assertTrue(doc["zero_is_proof"], doc)
+        self.assertNotIn("limits", doc)
 
     def test_json_escaped_form_is_found(self):
         """Une transcription JSON conserve la valeur sous sa forme echappee."""
@@ -330,11 +358,62 @@ class WorkflowTestCase(unittest.TestCase):
 
     def test_a_value_shorter_than_32_is_still_outside_the_shapes_and_it_is_said(self):
         """Le plancher reste 32 : en dessous, par empreinte seule, la valeur n'est pas
-        vue et la limite est ecrite (comme toute forme inconnue)."""
+        vue - c'est dit, et le code de sortie n'est pas 0."""
         code, doc = self.count_by_fingerprint(WORDISH[:31], ("VLLM_API_KEY_MEDIUM=%s\n" % WORDISH[:31],))
-        self.assertEqual(code, 0, doc)
+        self.assertEqual(code, 2, doc)
         self.assertEqual(doc["summary"]["occurrences"], 0, doc)
-        self.assertTrue(any("empreinte seule" in line for line in doc.get("limits", [])), doc)
+        self.assertFalse(doc["zero_is_proof"], doc)
+        self.assertTrue(any("empreinte seule" in line and "32" in line
+                            for line in doc.get("limits", [])), doc)
+
+    def test_an_uppercase_fingerprint_or_commit_sha_is_not_a_false_positive(self):
+        """#6083, l'autre sens : « hex » lit maintenant les majuscules, donc une
+        empreinte SHA-256 ou un SHA de commit ecrits en majuscules sont des candidats.
+        Un candidat ne compte que si son empreinte correspond : ils ne comptent pas,
+        la valeur cherchee parmi eux est comptee une fois, elle seule, et apres le
+        geste ils sont la, octet pour octet. Une empreinte donnee en majuscules trouve
+        la valeur comme en minuscules."""
+        decoys = ("sha256: %s\n" % FINGERPRINT_UPPER, "commit %s\n" % COMMIT_UPPER,
+                  "sha256 %s (commit %s)\n" % (FINGERPRINT_UPPER.lower(), COMMIT_UPPER.lower()))
+        digest = hashlib.sha256(HEXISH_UPPER.encode("utf-8")).hexdigest()
+        # seuls les leurres : 0 occurrence - et par empreinte seule, code 2
+        code, doc = self.count_by_fingerprint(HEXISH_UPPER, decoys)
+        self.assertEqual((code, doc["summary"]["occurrences"]), (2, 0), doc)
+        lines = decoys + ("VLLM_API_KEY_MEDIUM=%s\n" % HEXISH_UPPER,)
+        for prefix in (digest[:16], digest[:16].upper()):
+            with self.subTest(prefix=prefix):
+                code, doc = self.count_by_fingerprint(HEXISH_UPPER, lines)
+                self.assertEqual((code, doc["summary"]["occurrences"]), (3, 1), doc)
+        path = self.write(self.traces / "d.txt", "".join(lines))
+        code, doc = self.run_json("--sha256-prefix", digest[:16].upper(), "--surface", "traces",
+                                  "--claude-root", self.traces, "--apply",
+                                  "--manifest", self.tmp / "manifest.json")
+        self.assertEqual(code, 6, doc)
+        after = path.read_bytes()
+        self.assertNotIn(HEXISH_UPPER.encode("utf-8"), after)
+        for decoy in (FINGERPRINT_UPPER, COMMIT_UPPER, FINGERPRINT_UPPER.lower(), COMMIT_UPPER.lower()):
+            self.assertIn(decoy.encode("utf-8"), after)
+
+    def test_a_short_sha256_field_is_never_counted_nor_masked(self):
+        """#6083 : un champ `*_SHA256_8` porte un identifiant court, pas une cle. Il est
+        hors des formes (plancher 32) : jamais compte, jamais masque - meme quand il
+        porte les 8 premiers caracteres de l'empreinte cherchee, avec un prefixe de
+        8 hex. La cle a cote part."""
+        digest = hashlib.sha256(HEXISH_UPPER.encode("utf-8")).hexdigest()
+        fields = ("RSM_BUILD_SHA256_8=%s\n" % digest[:8], "MODELS_SHA256_8=00112233\n")
+        code, doc = self.count_by_fingerprint(HEXISH_UPPER, fields)
+        self.assertEqual((code, doc["summary"]["occurrences"]), (2, 0), doc)
+        path = self.write(self.traces / "f.txt", "".join(fields) + "VLLM_API_KEY_MEDIUM=%s\n"
+                          % HEXISH_UPPER)
+        code, doc = self.run_json("--sha256-prefix", digest[:8], "--surface", "traces",
+                                  "--claude-root", self.traces, "--apply",
+                                  "--manifest", self.tmp / "manifest.json")
+        self.assertEqual(code, 6, doc)
+        self.assertEqual(doc["summary"]["occurrences"], 1, doc)
+        after = path.read_bytes()
+        for line in fields:
+            self.assertIn(line.encode("utf-8"), after)
+        self.assertNotIn(HEXISH_UPPER.encode("utf-8"), after)
 
     def test_apply_with_a_fingerprint_only_masks_an_uppercase_hex_everywhere(self):
         """#6083 : empreinte seule + `--apply` rendait « masque et verifie » (code 6)
@@ -407,9 +486,13 @@ class WorkflowTestCase(unittest.TestCase):
         """Cas 4 de la revue : archives, index et messages non mesures -> code 2."""
         self.write(self.traces / "clean.txt", FILLER * 5)
         target = ("--sha256-prefix", NO_SUCH_PREFIX)
-        # tout lu, rien trouve : 0
-        code, doc = self.run_json("--surface", "traces", "--claude-root", self.traces, *target)
+        # tout lu, rien trouve : 0 quand la valeur elle-meme a ete cherchee ; par
+        # empreinte seule, 2 (#6083 : 0 n'est pas une preuve)
+        code, doc = self.run_json("--secret-file", self.secret_file(ODD), "--surface", "traces",
+                                  "--claude-root", self.traces)
         self.assertEqual((code, doc["summary"]["occurrences"]), (0, 0), doc)
+        code, doc = self.run_json("--surface", "traces", "--claude-root", self.traces, *target)
+        self.assertEqual((code, doc["summary"]["occurrences"]), (2, 0), doc)
         # surfaces par defaut : quatre ne sont pas mesurees, nommees
         code, doc = self.run_json("--claude-root", self.traces, *target)
         self.assertEqual(code, 2, doc)
@@ -457,7 +540,7 @@ class WorkflowTestCase(unittest.TestCase):
         altered = digest[:-1] + ("0" if digest[-1] != "0" else "1")
         code, doc = self.run_json("--sha256", altered, "--surface", "traces",
                                   "--claude-root", self.traces)
-        self.assertEqual((code, doc["summary"]["occurrences"]), (0, 0), doc)
+        self.assertEqual((code, doc["summary"]["occurrences"]), (2, 0), doc)   # rien ne correspond
         code, doc = self.run_json("--sha256-prefix", digest[:8], "--surface", "traces",
                                   "--claude-root", self.traces)
         self.assertEqual(doc["summary"]["occurrences"], 1)
