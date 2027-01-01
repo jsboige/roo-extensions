@@ -33,8 +33,18 @@ Sorties par entree mappee :
     INERT                 outil non deny sur ce siege (le workspace decide)
     OK                      deny + repli configure + handshake + >=1 outil
     DENY-WITHOUT-FALLBACK   deny + aucune config du serveur  -> incident po-2027
-    FALLBACK-DISABLED-SEAT  deny + config mais disabledMcpServers du siege
+    FALLBACK-DISABLED-SEAT  deny + config mais le siege coupe le serveur :
+                            `disabledMcpServers` (emplacement 3) OU la cle
+                            `deniedMcpServers` d'un fichier settings (#6089).
+                            Le fichier qui le dit est nomme : un repli coupe
+                            sur intention n'est PAS un repli muet.
     FALLBACK-DEAF           deny + config mais handshake muet/erreur/0 outil
+
+La cle `deniedMcpServers` est lue par le lecteur partage
+`denied_mcp_servers.py` -- les trois fichiers settings que le client lit
+(scope local du projet, scope projet, scope user). Une entree de forme
+`serverCommand` / `serverUrl` ne nomme pas un serveur : elle est RAPPORTEE
+comme non lue, jamais ignoreee en silence.
 
 Decision user consignee (#5365) : deny-fallback-decisions.json, livre a cote
 du script, porte les arbitrages deja rendus (cle machine + workspace + outil,
@@ -65,6 +75,7 @@ effectivement absent, pas un repli lent.
 
 import argparse
 import contextlib
+import importlib.util
 import io
 import json
 import os
@@ -115,6 +126,20 @@ CC_PROJECT_MARKERS = (
 def load_json(path):
     with open(path, encoding="utf-8-sig") as f:
         return json.load(f)
+
+
+def _load_denied_reader():
+    """Le lecteur partage de `deniedMcpServers` (#6089) -- un seul, pour trois."""
+    path = Path(__file__).resolve().parent / "denied_mcp_servers.py"
+    spec = importlib.util.spec_from_file_location("denied_mcp_servers", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def user_home():
+    """Le repertoire personnel du siege (injection possible pour les tests)."""
+    return Path.home()
 
 
 def load_json_or_none(path, errors):
@@ -424,11 +449,15 @@ def workspace_arg_error(value):
             f"(cwd : {os.getcwd()})")
 
 
-def run_check(workspace, timeout, settings_override=None, user_config_override=None, decisions=None):
+def run_check(workspace, timeout, settings_override=None, user_config_override=None,
+              decisions=None, denied_override=None):
     """Retourne (records, exit_code). Lecture seule hors handshake (spawn du repli).
 
     decisions : None = le fichier de decisions livre avec la sonde ; une liste
     d'entrees ou un chemin = fixtures hermetiques (selftest).
+
+    denied_override : None = la coupe sur intention est lue sur le disque
+    (fichiers settings du siege) ; un etat = fixture hermetique (selftest).
     """
     errors = []
     records = []
@@ -459,6 +488,20 @@ def run_check(workspace, timeout, settings_override=None, user_config_override=N
         user_config = {}
 
     disabled_seat, disabled_foreign = seat_disabled_servers(user_config, workspace)
+
+    # La coupe sur INTENTION (#6089) : `deniedMcpServers` dans les fichiers
+    # settings du siege. Elle se lit AVEC les memes surfaces que le deny, et
+    # elle dit l'inverse du muet : le serveur ne demarre pas, il a ete coupe.
+    if denied_override is not None:
+        denied_state = denied_override
+    else:
+        denied_state = _load_denied_reader().read_denied_servers(workspace, home=user_home())
+    if denied_state.get("errors"):
+        for err in denied_state["errors"]:
+            print(f"[ERROR] settings: {err}")
+        return records, EXIT_ERROR
+    denied = denied_state.get("denied") or {}
+
     applicable, decisions_warning = load_decisions(decisions, platform.node(), workspace)
 
     for tool, spec in DENY_FALLBACK_MAP.items():
@@ -506,6 +549,21 @@ def run_check(workspace, timeout, settings_override=None, user_config_override=N
                 "drapeau 'disabled' IGNORE : inert sur siege Claude Code "
                 "(mesure po-2025 24/10, #4340 point 2) — le handshake decide"
             )
+        if server in denied:
+            # Coupe sur intention : le fichier qui le dit est nomme, et le
+            # repli n'est pas « muet » — il ne demarre jamais.
+            record["status"] = "disabled-seat"
+            record["denied_by"] = list(denied[server])
+            record["detail"] = (
+                f"'{server}' configure ({source}) mais REFUSE par deniedMcpServers "
+                f"dans {', '.join(denied[server])} — le serveur ne se chargera PAS "
+                f"en session ; le repli est coupe sur intention, pas muet"
+            )
+            if server in disabled_seat:
+                record["detail"] += (
+                    " ; le serveur est aussi liste dans disabledMcpServers du siege"
+                )
+            continue
         if server in disabled_seat:
             record["status"] = "disabled-seat"
             record["detail"] = (
@@ -529,6 +587,8 @@ def run_check(workspace, timeout, settings_override=None, user_config_override=N
     for r in records:
         if decisions_warning:
             r["decisions_warning"] = decisions_warning
+        if denied_state.get("unreadable"):
+            r["denied_unreadable"] = denied_state["unreadable"]
         if (r.get("status") in FINDING_STATUSES
                 and applicable.get(r["tool"], {}).get("answer") == "no"):
             r["decision"] = applicable[r["tool"]]
@@ -572,6 +632,18 @@ def report(records, as_json):
             print("    decision user consignee pour ce siege — aucune question ouverte")
     for warning in dict.fromkeys(r["decisions_warning"] for r in records if r.get("decisions_warning")):
         print(f"[WARN] fichier de decisions: {warning} — conduite par defaut (demande d'arbitrage)")
+    # Les entrees de `deniedMcpServers` que ce lecteur ne sait pas nommer
+    # (serverCommand / serverUrl) sont RAPPORTEES, jamais ignorees en
+    # silence : un serveur coupe qu'on ne sait pas nommer reste inconnu.
+    reported = set()
+    for r in records:
+        for item in r.get("denied_unreadable") or []:
+            key = (item["source"], item["form"])
+            if key in reported:
+                continue
+            reported.add(key)
+            print(f"[WARN] deniedMcpServers: {item['source']} : entree de forme "
+                  f"'{item['form']}' non lue (ni le serveur ni la coupe sont connus)")
     findings = [r for r in records if r.get("status") in FINDING_STATUSES]
     if findings:
         tools = ", ".join(f"{r['tool']} ({STATUS_LABEL[r['status']]})" for r in findings)
@@ -716,6 +788,48 @@ def selftest():
                                         "mcpServers": {"jupyter-papermill": mcp_entry(fake)}}}}
     rec, code = run_check(str(ws), 15.0, settings_override=["NotebookEdit"], user_config_override=cfg_d4)
     expect("D4 scope local cle CC autre graphie", rec, code, "ok")
+
+    # D5. `deniedMcpServers` : le repli est COUPE sur intention (#6089). Ce
+    # n'est pas un repli muet (DEAF) : le fichier qui le dit est nomme.
+    def _text_of(records):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            report(records, False)
+        return out.getvalue()
+
+    (ws / ".mcp.json").write_text(json.dumps(
+        {"mcpServers": {"jupyter-papermill": mcp_entry(fake)}}), encoding="utf-8")
+    denied_d5 = {"denied": {"jupyter-papermill": [str(ws / ".claude" / "settings.local.json")]},
+                 "unreadable": [], "errors": []}
+    rec, code = run_check(str(ws), 15.0, settings_override=["NotebookEdit"],
+                          user_config_override={}, denied_override=denied_d5)
+    expect("D5 deniedMcpServers (coupe sur intention)", rec, code, "disabled-seat")
+    rec_d5 = [r for r in rec if r["tool"] == "NotebookEdit"][0]
+    if "REFUSE par deniedMcpServers" not in rec_d5["detail"] or \
+            "settings.local.json" not in rec_d5["detail"]:
+        failures.append(f"D5: le fichier qui coupe n'est pas nomme: {rec_d5['detail']!r}")
+
+    # D6. une entree de `deniedMcpServers` d'une forme que le lecteur ne sait
+    # pas nommer (serverCommand / serverUrl) : RAPPORTEE, jamais ignoree.
+    denied_d6 = {"denied": {},
+                 "unreadable": [{"source": str(ws / ".claude" / "settings.local.json"),
+                                 "form": "serverCommand"}],
+                 "errors": []}
+    rec, code = run_check(str(ws), 15.0, settings_override=["NotebookEdit"],
+                          user_config_override={}, denied_override=denied_d6)
+    expect("D6 entree deniedMcpServers non lue (rapportee)", rec, code, "ok")
+    text = _text_of(rec)
+    if "[WARN] deniedMcpServers" not in text or "serverCommand" not in text:
+        failures.append(f"D6: l'entree non lue n'est pas rapportee: {text!r}")
+
+    # D7. un fichier settings illisible : l'etat des coupes est INCONNU, la
+    # sonde ne conclut pas (exit 1) au lieu de pretendre que le repli est la.
+    denied_d7 = {"denied": {}, "unreadable": [],
+                 "errors": [f"{ws / '.claude' / 'settings.json'}: illisible"]}
+    rec, code = run_check(str(ws), 15.0, settings_override=["NotebookEdit"],
+                          user_config_override={}, denied_override=denied_d7)
+    if code != EXIT_ERROR:
+        failures.append(f"D7: un fichier de coupes illisible doit valoir exit 1, got {code}")
 
     # E. pas de deny -> INERT
     rec, code = run_check(str(ws), 15.0, settings_override=[], user_config_override=user_cfg)
@@ -897,9 +1011,10 @@ def selftest():
         for f in failures:
             print(f"  {f}")
         return EXIT_ERROR
-    print("[SELFTEST] PASS (27 scenarios: zero/exclusions/decision/one/walk-failure/workspace-path/"
+    print("[SELFTEST] PASS (30 scenarios: zero/exclusions/decision/one/walk-failure/workspace-path/"
           "unmeasured-summary plus ok/flag-ignore/missing/spec/disable-seat/"
-          "disable-other-form/foreign-disable/local-other-form/inert/dead/other-deny/"
+          "disable-other-form/foreign-disable/local-other-form/denied-mcp-servers-cut/"
+          "denied-entry-unreadable/denied-settings-unreadable/inert/dead/other-deny/"
           "no-decision/decision/decision-deaf/decision-other-seat/decisions-unreadable/"
           "decision-entry-invalid/decisions-absent)")
     return EXIT_CLEAN
