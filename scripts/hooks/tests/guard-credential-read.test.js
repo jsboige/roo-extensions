@@ -10094,6 +10094,103 @@ deny("#5912 C Bash : le programme affiche la valeur brute", "Bash", { command: C
   }
 }
 
+// --- Revue ai-01 du 01/01 sur rx#6062 : les trois formes BLOQUANTES et
+// l'idiome `^username`. Chaque forme est eprouvee dans les DEUX sens.
+// R1 : un bloc qui ecrit la valeur ne peut pas etre suivi d'une mise a
+// l'ecart (`Write-Host`, `[Console]::Write*`, `Set-Content` n'empruntent pas
+// le pipeline : la valeur est ecrite AVANT la redirection).
+const R1_DENY = [
+  ["Write-Host dans le bloc, redirection", "gh auth token | ForEach-Object { Write-Host $_ } > $null"],
+  ["Console::WriteLine dans le bloc", "gh auth token | % { [Console]::WriteLine($_) } > $null"],
+  ["Write-Host puis Measure-Object", "gh auth token | ForEach-Object { Write-Host $_ } | Measure-Object"],
+  ["Set-Content puis Measure-Object", "gh auth token | ForEach-Object { Set-Content o.txt $_ } | Measure-Object"],
+  ["Write-Host puis Out-Null", "gh auth token | ForEach-Object { Write-Host $_ } | Out-Null"],
+  ["Out-Host dans le bloc", "gh auth token | ForEach-Object { Out-Host $_ } > $null"],
+];
+for (const [name, command] of R1_DENY) {
+  deny("#5912 R1 PowerShell : " + name, "PowerShell", { command });
+}
+pass("#5912 R1 PowerShell : le bloc n'ecrit pas la valeur", "PowerShell", {
+  command: "gh auth token | ForEach-Object { Write-Host 'termine' } > $null",
+});
+
+// R2 : `&&` et `||` ferment l'instruction (PowerShell 7) -- la redirection de
+// la commande qui suit n'est pas creditee a la precedente.
+const R2_DENY = [
+  ["&& ferme l'instruction", "Write-Host $env:GH_TOKEN && ls *> $null"],
+  ["|| ferme l'instruction", "Write-Host $env:GH_TOKEN || ls *> $null"],
+];
+for (const [name, command] of R2_DENY) {
+  deny("#5912 R2 PowerShell : " + name, "PowerShell", { command });
+}
+pass("#5912 R2 PowerShell : le || est dans une chaine", "PowerShell", {
+  command: "Write-Host 'a||b' > $null",
+});
+
+// R3 : un operateur de motif ECRIT DANS UNE CHAINE n'est pas un operateur : le
+// retrait du motif ne doit pas avaler l'operande de chemin qui suit.
+const R3_DENY = [
+  ["motif cite avec -match", "Select-String 'use -match' .env"],
+  ["motif cite avec -replace", "Select-String \"a -replace\" .env"],
+  ["-Pattern cite avec -match", "Select-String \"a -match\" -Path .env"],
+  ["backtick double : le guillemet ferme", "Select-String -Pattern \"a``\" .env"],
+];
+for (const [name, command] of R3_DENY) {
+  deny("#5912 R3 PowerShell : " + name, "PowerShell", { command });
+}
+pass("#5912 R3 PowerShell : le motif de web1 passe toujours", "PowerShell", {
+  command: "Select-String -Path 'C:\\Windows\\appcmd.exe' -Pattern '<title>.*</title>'",
+});
+
+// L'idiome `^username` : la sortie d'une lecture de credential git est une
+// suite de lignes `cle=valeur` ; un `grep` ancre sur `^username` ne laisse
+// passer que le NOM. Le `grep '^password='` reste refuse.
+const USERNAME_FILL =
+  "printf 'protocol=https\\nhost=github.com\\n\\n' | git credential fill 2>/dev/null";
+pass("#5912 U Bash : le grep ne garde que le nom", "Bash", {
+  command: USERNAME_FILL + " | grep '^username='",
+});
+pass("#5912 U Bash : le grep -E ne garde que le nom", "Bash", {
+  command: "printf 'protocol=https\\nhost=github.com\\n\\n' | gh auth git-credential get 2>/dev/null | grep -E '^username='",
+});
+pass("#5912 U Bash : le grep sans le = ne garde que le nom", "Bash", {
+  command: USERNAME_FILL + " | grep '^username'",
+});
+pass("#5912 U Bash : le grep -v retire la ligne du mot de passe", "Bash", {
+  command: USERNAME_FILL + " | grep -v -E '^(password=)'",
+});
+deny("#5912 U Bash : le grep garde le mot de passe", "Bash", {
+  command: USERNAME_FILL + " | grep '^password='",
+});
+deny("#5912 U Bash : le grep libre garde le mot de passe", "Bash", {
+  command: USERNAME_FILL + " | grep password",
+});
+
+// Mineur de la revue du 01/01 : `--show-token=false` et `-t=false` n'affichent
+// RIEN -- ils ne doivent pas etre refuses comme les quatre ecritures qui
+// affichent le jeton. La forme en BOUCLE (`while read -r L; do echo "${#L}";
+// done < <(gh auth token)`) n'affiche qu'une LONGUEUR : elle reste refusee
+// (fail-closed, forme non couverte par la regle `read`/`mapfile` qui rangent
+// un NOM) -- la portee annoncee est qualifiee, pas elargie.
+pass("#5912 M Bash : --show-token=false n'affiche rien", "Bash", {
+  command: "gh auth status --show-token=false",
+});
+pass("#5912 M Bash : -t=false n'affiche rien", "Bash", {
+  command: "gh auth status -t=false",
+});
+pass("#5912 M PowerShell : --show-token=false n'affiche rien", "PowerShell", {
+  command: "gh auth status --show-token=false",
+});
+pass("#5912 M PowerShell : -t=false n'affiche rien", "PowerShell", {
+  command: "gh auth status -t=false",
+});
+pass("#5912 M Bash : read range le nom, la longueur est affichee", "Bash", {
+  command: 'read -r K < <(gh auth token); echo "${#K}"',
+});
+deny("#5912 M Bash : la forme en boucle reste refusee (fail-closed)", "Bash", {
+  command: 'while read -r L; do echo "${#L}"; done < <(gh auth token)',
+});
+
 console.log(
   failures === 0
     ? "\nGUARD-CREDENTIAL-READ: ALL GREEN (" + assertions + " assertions)"

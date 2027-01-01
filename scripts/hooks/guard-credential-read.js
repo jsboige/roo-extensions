@@ -1124,7 +1124,7 @@ const NON_PATH_PARAM_RE = /^(pattern|exclude)$/i;
 // du segment AVANT le decoupage : cf. psWithoutPatternValues.
 const PS_PATTERN_PARAM_RE = /(?:^|[\s|;&(<{])-(pattern)(?![A-Za-z0-9-])/gi;
 const PS_PATTERN_OP_RE =
-  /(?:^|[\s|;&(<{])-(?:notmatch|imatch|cmatch|ireplace|creplace|match|replace)(?![A-Za-z0-9-])/gi;
+  /(?:^|[\s|;&(<{])-(notmatch|imatch|cmatch|ireplace|creplace|match|replace)(?![A-Za-z0-9-])/gi;
 
 // `*>` : sous PowerShell, le `*` est le SPECIFICATEUR du flux redirige (tous les
 // flux), pas un operande. Sous bash, `*>` n'est PAS un operateur : le lexer
@@ -3969,6 +3969,10 @@ const PS_STATEMENT_MAX = 4096;
 function psStatementFrom(text, from) {
   const limit = Math.min(text.length, from + PS_STATEMENT_MAX);
   let end = limit;
+  // `&&` et `||` ferment l'instruction (PowerShell 7) : la redirection de la
+  // commande qui suit ne peut pas etre creditee a la precedente. Un `||` DANS
+  // une chaine ne ferme rien (revue ai-01 du 01/01 sur rx#6062, point 2).
+  let quote = "";
   for (let i = from; i < limit; i += 1) {
     const c = text[i];
     if (c === ";") { end = i; break; }
@@ -3977,6 +3981,15 @@ function psStatementFrom(text, from) {
       while (k >= from && /\s/.test(text[k])) k -= 1;
       if (k < from || text[k] !== "|") { end = i; break; }
     }
+    if (quote) {
+      if (c === quote) {
+        if (quote === "'" && text[i + 1] === "'") { i += 1; continue; }
+        if (quote === '"' && psBacktickRun(text, i) % 2 === 0) quote = "";
+      }
+      continue;
+    }
+    if (c === "'" || c === '"') { quote = c; continue; }
+    if ((c === "&" && text[i + 1] === "&") || (c === "|" && text[i + 1] === "|")) { end = i; break; }
   }
   return text.slice(from, end);
 }
@@ -4050,6 +4063,49 @@ function psStageHead(stage) {
   return m === null ? "" : m[1].toLowerCase().replace(/^.*[\\/]/, "");
 }
 
+// Revue ai-01 du 01/01 sur rx#6062, point 1 : un etage dont le BLOC ecrit ou
+// affiche la valeur ne peut pas etre suivi d'une mise a l'ecart. `Write-Host`,
+// `[Console]::Write*`, `Out-Host`, `Set-Content`, `Out-File`, `Add-Content` et
+// `Tee-Object` n'empruntent PAS le pipeline : la valeur part a l'ecran ou dans
+// un fichier AVANT que la redirection ne s'applique (`| ForEach-Object { Write-
+// Host $_ } > $null` affiche ; `… | ForEach-Object { Write-Host $_ } |
+// Measure-Object` affiche). Le bloc doit NOMMER la valeur (`$_`, `$PSItem`) :
+// un bloc qui ecrit autre chose (`{ Write-Host "termine" }`) ne l'affiche pas.
+const PS_BLOCK_SINK_RE =
+  /\b(write-host|write-warning|write-verbose|write-debug|write-information|write-error|out-host|out-default|out-file|out-printer|set-content|add-content|export-csv|tee-object|format-table|format-list|format-custom|format-wide|format-hex)\b/gi;
+const PS_CONSOLE_WRITE_RE = /\[\s*console\s*\]\s*::\s*write/gi;
+const PS_PIPE_VALUE_RE = /\$\s*(?:_|PSItem)(?![A-Za-z0-9_])/i;
+// Le bloc `{ … }` d'un etage : il ecrit-il la valeur du pipeline ?
+function psStageBlockDisplays(stage) {
+  const open = stage.indexOf("{");
+  if (open === -1) return false;
+  let depth = 0;
+  let close = -1;
+  for (let j = open; j < stage.length; j += 1) {
+    const c = stage[j];
+    if (c === "{") depth += 1;
+    else if (c === "}") {
+      depth -= 1;
+      if (depth === 0) { close = j; break; }
+    }
+  }
+  if (close === -1) return false;
+  const body = stage.slice(open + 1, close);
+  const quotes = psStringSpans(body);
+  const vm = PS_PIPE_VALUE_RE.exec(body);
+  if (vm === null) return false;
+  if (!psInCode(body, quotes, vm.index)) return false;
+  PS_CONSOLE_WRITE_RE.lastIndex = 0;
+  let cw = PS_CONSOLE_WRITE_RE.exec(body);
+  if (cw !== null && psInCode(body, quotes, cw.index)) return true;
+  PS_BLOCK_SINK_RE.lastIndex = 0;
+  let m;
+  while ((m = PS_BLOCK_SINK_RE.exec(body)) !== null) {
+    if (psInCode(body, quotes, m.index)) return true;
+  }
+  return false;
+}
+
 // L'instruction qui commence a `from` jette-t-elle la sortie du flux `stream`
 // (1 par defaut) ? Fail-closed : un etage inconnu entre la lecture et la fin,
 // un puits a effet, une redirection d'un autre flux : non.
@@ -4063,6 +4119,9 @@ function psStatementDiscards(text, from, stream) {
     const head = psStageHead(stages[i]);
     if (!head) continue;
     if (PS_FILE_SINKS.has(head) || PS_HOST_SINKS.has(head)) return false;
+    // Un etage dont le bloc ecrit la valeur ne peut pas etre suivi d'une mise
+    // a l'ecart (revue ai-01 du 01/01 sur rx#6062, point 1).
+    if (psStageBlockDisplays(stages[i])) return false;
     if (PS_SINK_STREAMS.has(head)) emitted = PS_SINK_STREAMS.get(head);
     last = head;
   }
@@ -5676,6 +5735,44 @@ const BASH_DIGEST_PROGRAMS = new Set([
   "md5sum", "sha1sum", "sha224sum", "sha256sum", "sha384sum", "sha512sum", "shasum", "b2sum", "cksum", "wc",
 ]);
 const BASH_PIPE_FILTERS = new Set(["tr", "cut", "head", "tail"]);
+// Un `grep` inverse-t-il l'appariement ? (`-v`, `--invert-match`, `-ev`…)
+function grepInverts(args) {
+  for (const a of args) {
+    if (a === "--invert-match" || a === "-v") return true;
+    if (/^-[A-Za-z]*v[A-Za-z]*$/.test(a)) return true;
+  }
+  return false;
+}
+// Le motif du `grep` est-il ANCRE sur `^username` (avec ou sans `=`) ?
+// L'option peut porter le motif (`--regexp=^username=`) : la valeur apres le
+// `=` est lue comme un motif.
+function grepKeepsOnlyUser(args) {
+  if (grepInverts(args)) return false;
+  for (const a of args) {
+    if (a.charAt(0) === "-") {
+      const eq = a.indexOf("=");
+      if (eq === -1) continue;
+      if (/^\^username(?![A-Za-z0-9_])/.test(a.slice(eq + 1))) return true;
+      continue;
+    }
+    if (/^\^username(?![A-Za-z0-9_])/.test(wordCore(a))) return true;
+  }
+  return false;
+}
+// Un `grep -v` dont le motif porte `password` retire la ligne du mot de
+// passe : ce qui reste n'est pas le secret.
+function grepDropsPassword(args) {
+  if (!grepInverts(args)) return false;
+  for (const a of args) {
+    if (a.charAt(0) === "-") {
+      const eq = a.indexOf("=");
+      if (eq !== -1 && /password/i.test(a.slice(eq + 1))) return true;
+      continue;
+    }
+    if (/password/i.test(wordCore(a))) return true;
+  }
+  return false;
+}
 // Role d'un etage qui recoit la valeur par un tuyau : `consume` (empreinte,
 // compte, ouverture de session -- la valeur ne ressort pas), `filter` (liste
 // fermee -- la valeur ressort, le programme suivant decide) ou `leak` (tout
@@ -5692,7 +5789,15 @@ function bashPipeStageUse(text, words, st) {
     return args[1] === "login" && args.indexOf("--password-stdin") !== -1 ? "consume" : "leak";
   }
   if (ENV_GREP_PROGRAMS.has(prog)) {
-    return args.some((a) => /^(?:-[A-Za-z]*[cq][A-Za-z]*|--count|--quiet|--silent)$/.test(a)) ? "consume" : "leak";
+    if (args.some((a) => /^(?:-[A-Za-z]*[cq][A-Za-z]*|--count|--quiet|--silent)$/.test(a))) return "consume";
+    // Revue ai-01 du 01/01 sur rx#6062 : la sortie d'une lecture de credential
+    // git est une suite de lignes `cle=valeur` (`username=`, `password=`). Un
+    // `grep` ancre sur `^username` (avec ou sans `=`) et SANS `-v` ne laisse
+    // passer que la ligne du NOM : la ligne du mot de passe est filtree, elle
+    // n'atteint jamais l'ecran. Inversement, un `grep -v` dont le motif porte
+    // `password` RETIRE la ligne du mot de passe : il ne reste que le nom.
+    if (grepKeepsOnlyUser(args) || grepDropsPassword(args)) return "consume";
+    return "leak";
   }
   if (!BASH_PIPE_FILTERS.has(prog) || envStageHasFileRedirect(text, words, st)) return "leak";
   return "filter";
@@ -5922,21 +6027,35 @@ const GH_TOKEN_STATUS_FLAGS = /(?:^|[ \t])(?:--show-token|-t)(?=$|[ \t])/i;
 // `gh auth status -ht` n'affiche RIEN : `-h` prend une valeur (l'hote), donc
 // le `t` qui suit est l'hote, pas le jeton. Un groupe est donc lu lettre par
 // lettre, et s'arrete au `h` (sa valeur) comme au `=` (la suite).
+// Une valeur FAUSSE explicite (`false`, `0`, `no`, `off`) : l'option est
+// presente, mais elle ne demande pas l'affichage.
+function psFalseLiteral(v) {
+  return /^(?:false|0|no|off)$/i.test(String(v == null ? "" : v).replace(/^["']|["']$/g, ""));
+}
 function ghStatusShowsToken(words) {
   const list = (words || []).map((w) => String(w == null ? "" : w).toLowerCase());
   if (GH_TOKEN_STATUS_FLAGS.test(list.join(" "))) return true;
   for (const w of list) {
     if (!w) continue;
     if (w.slice(0, 2) === "--") {
-      if (w === "--show-token" || w.slice(0, 13) === "--show-token=") return true;
+      if (w === "--show-token") return true;
+      // `--show-token=false` n'affiche RIEN (revue ai-01 du 01/01, mineur).
+      if (w.slice(0, 13) === "--show-token=") return !psFalseLiteral(w.slice(13));
       continue;
     }
     if (w.charAt(0) !== "-") continue;
     const cluster = w.slice(1);
-    for (let i = 0; i < cluster.length; i += 1) {
-      const c = cluster.charAt(i);
-      if (c === "=" || c === "h") break; // la valeur suit : hote, pas jeton
-      if (c === "t") return true;
+    const eq = cluster.indexOf("=");
+    const letters = eq === -1 ? cluster : cluster.slice(0, eq);
+    const value = eq === -1 ? null : cluster.slice(eq + 1);
+    for (let i = 0; i < letters.length; i += 1) {
+      const c = letters.charAt(i);
+      if (c === "h") break; // la valeur suit : hote, pas jeton
+      if (c === "t") {
+        // `-t=false` n'affiche rien non plus.
+        if (value !== null && psFalseLiteral(value)) break;
+        return true;
+      }
     }
   }
   return false;
@@ -8770,6 +8889,16 @@ function relativeTail(cwd, v, firstGlob) {
 // La valeur d'un motif : une chaine citee, ou un mot nu. La chaine citee est
 // lue comme PowerShell la lit : `''` echappe l'apostrophe, l'accent grave
 // echappe le guillemet. Une chaine non terminee va jusqu'a la fin du texte.
+// Le nombre de backticks consecutifs qui precedent `at` : un nombre PAIR
+// laisse le guillemet FERMER la chaine (le backtick qui le precede est
+// lui-meme echappe), un nombre impair l'echappe. Mesure du 01/01 (revue
+// ai-01 sur rx#6062, point 3) : `"a``"` -- le guillemet suit le backtick
+// echappe, il ferme.
+function psBacktickRun(text, at) {
+  let n = 0;
+  for (let i = at - 1; i >= 0 && text[i] === "`"; i -= 1) n += 1;
+  return n;
+}
 function psPatternValueSpan(text, i) {
   if (i >= text.length) return null;
   const c = text[i];
@@ -8783,16 +8912,15 @@ function psPatternValueSpan(text, i) {
         }
         return { start: i, end: j + 1, quote: c };
       }
-      if (c === '"' && text[j] === '"') {
-        if (text[j - 1] === "`") {
-          j += 1;
+      if (c === '"') {
+        // Le backtick echappe le caractere suivant : on saute les DEUX.
+        if (text[j] === "`") {
+          j += 2;
           continue;
         }
-        return { start: i, end: j + 1, quote: c };
-      }
-      if (c === '"' && text[j] === "`") {
-        j += 1;
-        continue;
+        if (text[j] === '"' && psBacktickRun(text, j) % 2 === 0) {
+          return { start: i, end: j + 1, quote: c };
+        }
       }
       j += 1;
     }
@@ -8814,10 +8942,18 @@ function psPatternValueSpan(text, i) {
 function psWithoutPatternValues(text) {
   if (!text || text.indexOf("-") === -1) return text;
   const spans = [];
+  // Revue ai-01 du 01/01 sur rx#6062, point 3 : un `-match` / `-replace` /
+  // `-Pattern` ECRIT DANS UNE CHAINE n'est pas un operateur de motif --
+  // `Select-String 'use -match' .env` : le nom du fichier est un operande de
+  // chemin, il doit rester lisible. Le retrait parcourt donc le texte avec UN
+  // etat de quotation : un operateur situe dans une chaine est ignore.
+  const quotes = psStringSpans(text);
   const collect = (re) => {
     re.lastIndex = 0;
     let m;
     while ((m = re.exec(text)) !== null) {
+      const opAt = m.index + m[0].length - m[1].length - 1;
+      if (!psInCode(text, quotes, opAt)) continue;
       let i = m.index + m[0].length;
       if (text[i] === ":") i += 1; // forme collee `-Pattern:.env`
       while (i < text.length && (text[i] === " " || text[i] === "\t")) i += 1;
