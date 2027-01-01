@@ -4074,7 +4074,7 @@ function psStageHead(stage) {
 const PS_BLOCK_SINK_RE =
   /\b(write-host|write-warning|write-verbose|write-debug|write-information|write-error|out-host|out-default|out-file|out-printer|set-content|add-content|export-csv|tee-object|format-table|format-list|format-custom|format-wide|format-hex)\b/gi;
 const PS_CONSOLE_WRITE_RE = /\[\s*console\s*\]\s*::\s*write/gi;
-const PS_PIPE_VALUE_RE = /\$\s*(?:_|PSItem)(?![A-Za-z0-9_])/i;
+const PS_PIPE_VALUE_RE = /\$(?:_|PSItem|\{_\})(?![A-Za-z0-9_])/gi;
 // Le bloc `{ … }` d'un etage : il ecrit-il la valeur du pipeline ?
 function psStageBlockDisplays(stage) {
   const open = stage.indexOf("{");
@@ -4092,9 +4092,10 @@ function psStageBlockDisplays(stage) {
   if (close === -1) return false;
   const body = stage.slice(open + 1, close);
   const quotes = psStringSpans(body);
-  const vm = PS_PIPE_VALUE_RE.exec(body);
-  if (vm === null) return false;
-  if (!psInCode(body, quotes, vm.index)) return false;
+  // `"$_"` interpole la valeur, `'$_'` non.
+  const named = [...body.matchAll(PS_PIPE_VALUE_RE)].some((m) =>
+    !quotes.some((q) => q.quote === "'" && m.index >= q.start && m.index < q.end));
+  if (!named) return false;
   PS_CONSOLE_WRITE_RE.lastIndex = 0;
   let cw = PS_CONSOLE_WRITE_RE.exec(body);
   if (cw !== null && psInCode(body, quotes, cw.index)) return true;
@@ -5735,49 +5736,87 @@ const BASH_DIGEST_PROGRAMS = new Set([
   "md5sum", "sha1sum", "sha224sum", "sha256sum", "sha384sum", "sha512sum", "shasum", "b2sum", "cksum", "wc",
 ]);
 const BASH_PIPE_FILTERS = new Set(["tr", "cut", "head", "tail"]);
-// Un `grep` inverse-t-il l'appariement ? (`-v`, `--invert-match`, `-ev`…)
-function grepInverts(args) {
-  for (const a of args) {
-    if (a === "--invert-match" || a === "-v") return true;
-    if (/^-[A-Za-z]*v[A-Za-z]*$/.test(a)) return true;
-  }
-  return false;
-}
-// Le motif du `grep` est-il ANCRE sur `^username` (avec ou sans `=`) ?
-// L'option peut porter le motif (`--regexp=^username=`) : la valeur apres le
-// `=` est lue comme un motif.
-function grepKeepsOnlyUser(args) {
-  if (grepInverts(args)) return false;
-  for (const a of args) {
-    if (a.charAt(0) === "-") {
-      const eq = a.indexOf("=");
-      if (eq === -1) continue;
-      if (/^\^username(?![A-Za-z0-9_])/.test(a.slice(eq + 1))) return true;
+// La sortie d'une lecture de credential git est une suite de lignes
+// `cle=valeur`. Un `grep` dont TOUS les motifs sont ancres sur une cle sans
+// secret (`^username`, `^(protocol|host)=`) n'en laisse passer que ces lignes ;
+// un `grep -v` dont un motif retire la ligne `password` ne laisse pas le secret.
+// Tout le reste peut la montrer : un second motif (`-e password`,
+// `^username\|^password`), le contexte (`-A1`, `-C2`, `-5`), `-z` (toute
+// l'entree est UNE ligne), un motif lu dans un fichier (`-f`), une option que
+// cette liste ne connait pas.
+const CRED_PLAIN_KEY = "(?:username|protocol|host|path)";
+const CRED_PLAIN_ALT = "\\^(?:" + CRED_PLAIN_KEY + "|\\(" + CRED_PLAIN_KEY + "=?(?:\\|" + CRED_PLAIN_KEY + "=?)*\\))=?(?:\\.[*+])?\\$?";
+const CRED_PLAIN_RE = new RegExp("^" + CRED_PLAIN_ALT + "(?:\\|" + CRED_PLAIN_ALT + ")*$");
+const CRED_GREP_LONG = new Set([
+  "--invert-match", "--ignore-case", "--extended-regexp", "--basic-regexp", "--perl-regexp", "--line-number",
+  "--only-matching", "--text", "--no-filename", "--with-filename", "--no-messages", "--line-buffered", "--color", "--colour",
+]);
+function credentialGrepKeepsNoSecret(text, words, st) {
+  const items = st.words.filter((it) => !envIsRedirectWord(text, words, it));
+  const args = items.slice(1).map((it) => wordCore(String(it.w.value)));
+  const prog = dockerBaseName(String(st.words[0].w.value));
+  if (prog !== "grep" && prog !== "egrep") return false; // `rg -E` est un encodage, `fgrep` ne lit pas `^`
+  let extended = prog === "egrep";
+  let inverted = false;
+  let narrowed = false;
+  const patterns = [];
+  const free = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i];
+    if (a === "--") { free.push(...args.slice(i + 1)); break; }
+    if (a.slice(0, 2) === "--") {
+      if (a.slice(0, 9) === "--regexp=") { patterns.push(a.slice(9)); continue; }
+      const name = a.split("=")[0];
+      if (!CRED_GREP_LONG.has(name)) return false;
+      if (name === "--invert-match") inverted = true;
+      if (name === "--extended-regexp" || name === "--perl-regexp") extended = true;
       continue;
     }
-    if (/^\^username(?![A-Za-z0-9_])/.test(wordCore(a))) return true;
-  }
-  return false;
-}
-// Un `grep -v` dont le motif porte `password` retire la ligne du mot de
-// passe : ce qui reste n'est pas le secret.
-function grepDropsPassword(args) {
-  if (!grepInverts(args)) return false;
-  for (const a of args) {
-    if (a.charAt(0) === "-") {
-      const eq = a.indexOf("=");
-      if (eq !== -1 && /password/i.test(a.slice(eq + 1))) return true;
-      continue;
+    if (a.charAt(0) !== "-" || a.length === 1) { free.push(a); continue; }
+    for (let k = 1; k < a.length; k += 1) {
+      const c = a.charAt(k);
+      if (c === "e") { // le motif : la suite du mot, ou le mot suivant
+        if (k + 1 < a.length) patterns.push(a.slice(k + 1));
+        else if (i + 1 < args.length) patterns.push(args[i += 1]);
+        else return false;
+        break;
+      }
+      if (c === "m") { // le nombre de lignes : la suite du mot, ou le mot suivant
+        if (!/^\d+$/.test(k + 1 < a.length ? a.slice(k + 1) : String(args[i += 1]))) return false;
+        break;
+      }
+      if (c === "v") inverted = true;
+      else if (c === "E" || c === "P") extended = true;
+      else if (c === "w" || c === "x") narrowed = true;
+      else if (!/[Ginohas]/.test(c)) return false;
     }
-    if (/password/i.test(wordCore(a))) return true;
   }
-  return false;
+  if (!patterns.length) {
+    if (!free.length) return false;
+    patterns.push(free.shift());
+  }
+  if (free.length) return false; // un fichier : ce n'est plus l'entree du tuyau
+  // Une seule ecriture des operateurs : `(`, `|`, `)`. Les memes caracteres
+  // pris LITTERALEMENT (`^(password=)` sans -E) ne sont pas juges : refus.
+  const shapes = patterns.map((p) => {
+    if (extended) return /\\[(|)]/.test(p) ? null : p;
+    return /(^|[^\\])[(|)]/.test(p) ? null : p.replace(/\\([(|)])/g, "$1");
+  });
+  if (shapes.indexOf(null) !== -1) return false;
+  if (!inverted) return shapes.every((p) => CRED_PLAIN_RE.test(p));
+  if (narrowed) return false; // `-x password` ne retire pas `password=…`
+  return shapes.some((p) => {
+    const group = /^\^?\(([^()]*)\)=?$/.exec(p);
+    return (group ? group[1] : p).split("|").some((alt) => /^\^?password=?$/.test(alt));
+  });
 }
 // Role d'un etage qui recoit la valeur par un tuyau : `consume` (empreinte,
 // compte, ouverture de session -- la valeur ne ressort pas), `filter` (liste
 // fermee -- la valeur ressort, le programme suivant decide) ou `leak` (tout
-// autre programme, ou un filtre qui ecrit aussi dans un fichier).
-function bashPipeStageUse(text, words, st) {
+// autre programme, ou un filtre qui ecrit aussi dans un fichier). `kv` : la
+// valeur arrive en lignes `cle=valeur` (lecture d'un credential git) ; un jeton
+// nu (`gh auth token`) n'a pas de cle, et un `grep` le montre.
+function bashPipeStageUse(text, words, st, kv) {
   const args = st.words.map((it) => String(it.w.value));
   const prog = dockerBaseName(args[0]);
   if (BASH_DIGEST_PROGRAMS.has(prog)) return "consume";
@@ -5790,19 +5829,20 @@ function bashPipeStageUse(text, words, st) {
   }
   if (ENV_GREP_PROGRAMS.has(prog)) {
     if (args.some((a) => /^(?:-[A-Za-z]*[cq][A-Za-z]*|--count|--quiet|--silent)$/.test(a))) return "consume";
-    // Revue ai-01 du 01/01 sur rx#6062 : la sortie d'une lecture de credential
-    // git est une suite de lignes `cle=valeur` (`username=`, `password=`). Un
-    // `grep` ancre sur `^username` (avec ou sans `=`) et SANS `-v` ne laisse
-    // passer que la ligne du NOM : la ligne du mot de passe est filtree, elle
-    // n'atteint jamais l'ecran. Inversement, un `grep -v` dont le motif porte
-    // `password` RETIRE la ligne du mot de passe : il ne reste que le nom.
-    if (grepKeepsOnlyUser(args) || grepDropsPassword(args)) return "consume";
+    if (kv && credentialGrepKeepsNoSecret(text, words, st)) return "consume";
     return "leak";
   }
   if (!BASH_PIPE_FILTERS.has(prog) || envStageHasFileRedirect(text, words, st)) return "leak";
   return "filter";
 }
-function bashPipeKeepsValue(text, words, stages, s) {
+// Les lignes `cle=valeur` arrivent-elles entieres a l'etage suivant ? `head` et
+// `tail` en retirent ; `tr` et `cut` les recoupent (`| tr '\n' ' ' | grep
+// ^username` rend tout sur une ligne).
+function bashStageKeepsLines(st) {
+  const prog = dockerBaseName(String(st.words[0].w.value));
+  return prog === "head" || prog === "tail";
+}
+function bashPipeKeepsValue(text, words, stages, s, kv) {
   if (s < 0 || envStageHasFileRedirect(text, words, stages[s])) return false;
   for (let k = s + 1; k < stages.length; k += 1) {
     const st = stages[k];
@@ -5811,8 +5851,9 @@ function bashPipeKeepsValue(text, words, stages, s) {
     if (at === 0) return false;
     const gap = text.slice(words[at - 1].end, words[at].start).replace(DOCKER_GAP_REDIR_RE, "").replace(/\s+/g, "");
     if (gap !== "|" && gap !== "|&") return false;
-    const use = bashPipeStageUse(text, words, st);
+    const use = bashPipeStageUse(text, words, st, kv);
     if (use !== "filter") return use === "consume";
+    kv = kv && bashStageKeepsLines(st);
   }
   return false;
 }
@@ -5877,7 +5918,7 @@ function bashCaptureCloseAfter(text, words, idx) {
 // un programme qui la laisse sortir (`tee`, `cat`, un script) ou une
 // redirection de sa sortie standard la montre ou l'ecrit quand meme. Hors
 // capture, le jugement ordinaire la voit deja.
-function ghReadStageLeak(text, words, stages, s, limit) {
+function ghReadStageLeak(text, words, stages, s, limit, kv) {
   if (limit != null && limit < 0) limit = null;
   if (ghStageStdoutEscapes(text, words, stages, s, limit)) return true;
   for (let k = s + 1; k < stages.length; k += 1) {
@@ -5888,8 +5929,9 @@ function ghReadStageLeak(text, words, stages, s, limit) {
     if (limit != null && words[at].start >= limit) return false;
     const gap = text.slice(words[at - 1].end, words[at].start).replace(DOCKER_GAP_REDIR_RE, "").replace(/\s+/g, "");
     if (gap !== "|" && gap !== "|&") return false;
-    const use = bashPipeStageUse(text, words, st);
+    const use = bashPipeStageUse(text, words, st, kv);
     if (use !== "filter") return use === "leak";
+    kv = kv && bashStageKeepsLines(st);
   }
   return false;
 }
@@ -5967,10 +6009,10 @@ function bashMaskedReaderUse(words, masked, at) {
 // consomme quand la valeur se retrouve en position de commande.
 // Dans un corps de here-document (`masked`), la sortie arrive a son LECTEUR ;
 // dans une substitution citee, au mot qui la porte (bashUseAt).
-function bashEnvReadUse(text, words, stages, s, t, masked, stageHostOk) {
+function bashEnvReadUse(text, words, stages, s, t, masked, stageHostOk, kv) {
   const none = { displayed: false, names: [] };
   const item = stages[s].words[t];
-  if (envStageStdoutDiscarded(text, words, stages, s) || bashPipeKeepsValue(text, words, stages, s)) return none;
+  if (envStageStdoutDiscarded(text, words, stages, s) || bashPipeKeepsValue(text, words, stages, s, kv)) return none;
   const reader = bashMaskedReaderUse(words, masked, item.w.start);
   if (reader) return reader;
   const bodies = bashQuotedBodies(text);
@@ -5985,7 +6027,7 @@ function bashEnvReadUse(text, words, stages, s, t, masked, stageHostOk) {
       const inner = bashValueUse(body, bw, bs, bi, "direct");
       return inner.displayed ? bashUseAt(text, words, stages, bodies, b.at, "direct") : none;
     }
-    if (bi >= 0 && bashPipeKeepsValue(body, bw, bs, envStageOfWord(bs, bi))) return none;
+    if (bi >= 0 && bashPipeKeepsValue(body, bw, bs, envStageOfWord(bs, bi), kv)) return none;
     return bashUseAt(text, words, stages, bodies, b.at, "direct");
   }
   const host = bashCaptureHost(text, words, item.idx);
@@ -6225,7 +6267,7 @@ function credentialBodyLeak(body) {
     const vals = credentialVals(items);
     const t = gitCredentialReadIndex(vals);
     if (t < 0 || vals.indexOf("--help") !== -1) continue;
-    if (bashCommandWord(words, items[t].idx) && ghReadStageLeak(body, words, stages, s)) return true;
+    if (bashCommandWord(words, items[t].idx) && ghReadStageLeak(body, words, stages, s, null, true)) return true;
   }
   return false;
 }
@@ -7585,7 +7627,7 @@ function hostEnvStageScan(text, tool, info) {
           if (!posCred) continue;
           // `--help` demande l'aide : aucun mot de passe ne sort.
           if (items.slice(t).some((it) => String(it.w.value) === "--help")) continue;
-          let useCred = bashEnvReadUse(work, words, stages, s, t, info.masked, true);
+          let useCred = bashEnvReadUse(work, words, stages, s, t, info.masked, true, true);
           // #5912 (revue ai-01 du 01/01, point 4) : substitution de processus
           // (`docker login --password-stdin < <(git credential fill)`) : le
           // programme qui la consomme decide (bashProcSubKeeps).
@@ -7598,7 +7640,7 @@ function hostEnvStageScan(text, tool, info) {
             // rester DANS la capture (`X=$(git credential fill 1>&2)` l'affiche,
             // `X=$(git credential fill | tee fic)` l'ecrit).
             const close = bashCaptureCloseAfter(work, words, items[t].idx);
-            if (close >= 0 && ghReadStageLeak(work, words, stages, s, close)) {
+            if (close >= 0 && ghReadStageLeak(work, words, stages, s, close, true)) {
               out.hit = envHit("git-credential");
               return out;
             }

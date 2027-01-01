@@ -10166,6 +10166,47 @@ deny("#5912 U Bash : le grep libre garde le mot de passe", "Bash", {
   command: USERNAME_FILL + " | grep password",
 });
 
+// Un `grep` qui NOMME username ou password ne garantit pas que la ligne du mot
+// de passe est retiree : c'est la forme complete de l'etage qui decide. Chaque
+// commande ci-dessous affiche le mot de passe (ou, sur `gh auth token`, le
+// jeton, qui n'a pas de cle) ; les deux dernieres etaient refusees avant la
+// regle `^username`.
+const USERNAME_LEAKS = [
+  ["second motif dans une alternative (BRE)", USERNAME_FILL + " | grep '^username\\|^password'"],
+  ["second motif dans une alternative (ERE)", USERNAME_FILL + " | grep -E '^username=|^password='"],
+  ["second motif par -e", USERNAME_FILL + " | grep -e '^username' -e '^password'"],
+  ["contexte -A1", USERNAME_FILL + " | grep -A1 '^username'"],
+  ["contexte -C 2", USERNAME_FILL + " | grep -C 2 '^username'"],
+  ["contexte -5", USERNAME_FILL + " | grep -5 '^username'"],
+  ["contexte long", USERNAME_FILL + " | grep --after-context=1 '^username='"],
+  ["-z lit toute l'entree comme une ligne", USERNAME_FILL + " | grep -z '^username'"],
+  ["motifs dans un fichier", USERNAME_FILL + " | grep -f motifs '^username'"],
+  ["tr recoupe les lignes avant le grep", USERNAME_FILL + " | tr '\\n' ' ' | grep '^username'"],
+  ["-v sur un autre motif", USERNAME_FILL + " | grep -v 'password=abc'"],
+  ["-v -x ne retire pas password=…", USERNAME_FILL + " | grep -vx password"],
+  ["-v sur des parentheses litterales", USERNAME_FILL + " | grep -v '^(password=)'"],
+  ["le jeton nu n'a pas de cle, grep -v", "gh auth token | grep -v password"],
+  ["le jeton nu n'a pas de cle, ^username", "gh auth token | grep '^username'"],
+];
+for (const [name, command] of USERNAME_LEAKS) {
+  deny("#5912 U Bash : " + name, "Bash", { command });
+}
+const USERNAME_KEEPS = [
+  ["plusieurs cles sans secret", USERNAME_FILL + " | grep -E '^(protocol|host|username)='"],
+  ["deux motifs sans secret", USERNAME_FILL + " | grep -e '^username=' -e '^host='"],
+  ["-m1", USERNAME_FILL + " | grep -m1 '^username=' | cut -d= -f2"],
+  ["range dans une variable", "U=$(" + USERNAME_FILL + " | grep '^username=' | cut -d= -f2-); echo \"$U\""],
+  ["head laisse les lignes entieres", USERNAME_FILL + " | head -5 | grep '^username='"],
+  ["-v BRE echappe", USERNAME_FILL + " | grep -v '^\\(password\\|path\\)='"],
+  ["erreurs de grep jetees", USERNAME_FILL + " | grep '^username=' 2>/dev/null"],
+];
+for (const [name, command] of USERNAME_KEEPS) {
+  pass("#5912 U Bash : " + name, "Bash", { command });
+}
+deny("#5912 R1 PowerShell : la valeur nommee dans une chaine double", "PowerShell", {
+  command: "gh auth token | % { \"$_\" | Set-Content f } | Out-Null",
+});
+
 // Mineur de la revue du 01/01 : `--show-token=false` et `-t=false` n'affichent
 // RIEN -- ils ne doivent pas etre refuses comme les quatre ecritures qui
 // affichent le jeton. La forme en BOUCLE (`while read -r L; do echo "${#L}";
