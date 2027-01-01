@@ -3048,11 +3048,14 @@ function Get-LocalOnlyCommitCount {
     .DESCRIPTION
     -AllBranches is for a submodule of a linked worktree: its store lives and dies with
     the worktree, branches included. The parent's branches outlive it: HEAD is enough.
+    -ExceptAutoCommits leaves out the worker's own safety commits (#2834), the ones
+    Test-OnlyAutoCommits recognizes.
     #>
-    param([string]$RepoPath, [switch]$AllBranches)
+    param([string]$RepoPath, [switch]$AllBranches, [switch]$ExceptAutoCommits)
 
     $Tips = if ($AllBranches) { '--branches HEAD' } else { 'HEAD' }
-    $Count = @(& cmd /c "git -C ""$RepoPath"" rev-list --count $Tips --not --remotes 2>&1") |
+    $Filter = if ($ExceptAutoCommits) { '--invert-grep "--grep=Auto-commit uncommitted worker changes" ' } else { '' }
+    $Count = @(& cmd /c "git -C ""$RepoPath"" rev-list --count $Filter$Tips --not --remotes 2>&1") |
         Where-Object { "$_" -match '^\d+$' } | Select-Object -First 1
     if ($LASTEXITCODE -ne 0 -or $null -eq $Count) { return -1 }
     return [int]"$Count"
@@ -3174,7 +3177,6 @@ function Find-ExistingWorktree {
                             branch = $Branch
                             hasChanges = $true
                             unfinished = $false
-                            localCommits = $LocalCommits
                         }
                     }
                     # Pushed once (the branch may be delivered by a squash), detached, work in
@@ -3578,9 +3580,11 @@ function Create-Worktree {
             Write-Log "Worktree CONSERVÉ (#3944 run suivant): marqueur PHANTOM-RESCUE présent — ni reset, ni remove, ni réutilisation: $($ExistingWt.worktreePath). Le run travaille sur le checkout principal." "WARN"
             return $null
         }
-        if ($ExistingWt.state -eq "resume" -and $Task -and $Task.source -eq "fallback" -and ($ExistingWt.unfinished -or $ExistingWt.localCommits)) {
+        if ($ExistingWt.state -eq "resume" -and $Task -and $Task.source -eq "fallback" -and
+            ($ExistingWt.unfinished -or (Get-LocalOnlyCommitCount -RepoPath $ExistingWt.worktreePath -ExceptAutoCommits) -ne 0)) {
             # #6069: a maintenance run looks for `wt-worker-*`, a name any task without a
-            # number leaves. The reset below would erase the commits kept for that task.
+            # number leaves. The reset below would erase the commits kept for that task -
+            # modified files next to them or not.
             Write-Log "Worktree CONSERVÉ (#6069) : travail d'une tâche interrompue, ni reset ni réutilisation par la maintenance : $($ExistingWt.worktreePath)" "WARN"
         } elseif ($ExistingWt.state -eq "resume") {
             # #2834: maintenance runs (source = "fallback") produce no valuable commits

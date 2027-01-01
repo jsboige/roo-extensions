@@ -203,11 +203,14 @@ Describe 'a maintenance run does not reset the worktree of an interrupted task (
         $script:Task = @{ id = 'fallback-maintenance'; subject = 'Build + tests'; prompt = 'build'; source = 'fallback' }
     }
 
-    It 'tip "<Subject>": kept as it is, a new worktree is made' -TestCases @(
-        @{ Subject = 'chore(worker): [UNFINISHED] work preserved after the time limit (#5708)' }
-        @{ Subject = 'fix(x): first half, never pushed' }
+    It '<Case>: kept as it is, a new worktree is made' -TestCases @(
+        @{ Case = 'marked unfinished'; Subjects = @('chore(worker): [UNFINISHED] work preserved after the time limit (#5708)'); Stray = $false }
+        @{ Case = 'a commit never pushed'; Subjects = @('fix(x): first half, never pushed'); Stray = $false }
+        @{ Case = 'a commit never pushed, next to a modified file'; Subjects = @('fix(x): first half, never pushed'); Stray = $true }
+        @{ Case = 'a commit never pushed, under an automatic one'; Subjects = @('fix(x): first half, never pushed', 'chore: Auto-commit uncommitted worker changes'); Stray = $false }
     ) {
-        $tip = Add-TestCommit $script:Left.Path $Subject
+        foreach ($subject in $Subjects) { $tip = Add-TestCommit $script:Left.Path $subject }
+        if ($Stray) { [System.IO.File]::WriteAllText((Join-Path $script:Left.Path 'half.txt'), 'second half') }
         $got = Create-Worktree -TaskId $script:Task.id -Task $script:Task
         $script:Reset.Count | Should -Be 0
         $script:Removed.Count | Should -Be 0
@@ -216,9 +219,12 @@ Describe 'a maintenance run does not reset the worktree of an interrupted task (
         "$(Invoke-TestGit $script:Left.Path @('rev-parse', 'HEAD'))" | Should -Be $tip
     }
 
-    It 'leftovers without a marker are still reset (#2834)' {
-        Add-TestCommit $script:Left.Path 'chore: auto-commit' | Out-Null
-        [System.IO.File]::WriteAllText((Join-Path $script:Left.Path 'C'), '')
+    It 'leftovers of earlier maintenance runs are still reset (#2834): <Case>' -TestCases @(
+        @{ Case = 'automatic commits and a stray file'; Stray = $true }
+        @{ Case = 'automatic commits only'; Stray = $false }
+    ) {
+        foreach ($i in 1..2) { Add-TestCommit $script:Left.Path 'chore: Auto-commit uncommitted worker changes' | Out-Null }
+        if ($Stray) { [System.IO.File]::WriteAllText((Join-Path $script:Left.Path 'C'), '') }
         $got = Create-Worktree -TaskId $script:Task.id -Task $script:Task
         $script:Reset.Count | Should -Be 1
         Resolve-Full $got | Should -Be (Resolve-Full $script:Left.Path)
