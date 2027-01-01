@@ -25,10 +25,12 @@
       - Staleness: save_snapshot overwrites {machine}-{date}.json for today; prior days
         are preserved as distinct files so trend_report can diff any two.
 
-    NOTE: This script is reviewed-but-NOT-installed. Fleet-wide install requires UAC
-    elevation (Register-ScheduledTask) and is an [INTERACTIVE-ONLY] + user-arbitration
-    step. trend_report itself still requires the #2623 fix (schema-drift robustness) to
-    be deployed via MCP host restart to be fully usable.
+    NOTE: This script is reviewed-but-NOT-installed. With the default RunLevel
+    "Highest", a fleet-wide install requires UAC elevation (Register-ScheduledTask) and
+    is an [INTERACTIVE-ONLY] + user-arbitration step. With -RunLevel Limited (#6053),
+    a seat registers its own task without any admin window. trend_report itself still
+    requires the #2623 fix (schema-drift robustness) to be deployed via MCP host restart
+    to be fully usable.
 
 .PARAMETER Uninstall
     Remove the scheduled task instead of creating it.
@@ -44,6 +46,13 @@
 .PARAMETER TaskTime
     Run time as "HH:mm" (default "03:17", off-:00 / off-peak).
 
+.PARAMETER RunLevel
+    Run level of the registered task: "Highest" (default, the historical behaviour --
+    registration then needs an elevated shell) or "Limited". Neither `claude -p` nor
+    `save_snapshot` needs the right to elevate: the task only reads the seat's own
+    ~/.claude.json and writes its own snapshot. "Limited" therefore lets a seat that
+    cannot ask for an admin window register the task on its own (#6053).
+
 .EXAMPLE
     .\install-tool-usage-snapshot-schtask.ps1 -DryRun
     # Preview the schtask config without registering.
@@ -53,12 +62,17 @@
     # Register the weekly Monday 03:17 task (requires elevation).
 
 .EXAMPLE
+    .\install-tool-usage-snapshot-schtask.ps1 -RunLevel Limited
+    # Register the same task in ordinary rights, without an admin window (#6053).
+
+.EXAMPLE
     .\install-tool-usage-snapshot-schtask.ps1 -Uninstall
 
 .NOTES
-    Requires admin elevation (RunLevel Highest) for schtasks registration.
-    Run from an elevated PowerShell:
+    With the default RunLevel "Highest", registration requires an admin window:
     pwsh -ExecutionPolicy Bypass -File .\install-tool-usage-snapshot-schtask.ps1
+    With -RunLevel Limited, the seat registers the task under its own account with its
+    own token: no elevation, no admin window.
 #>
 
 [CmdletBinding()]
@@ -69,7 +83,10 @@ param(
 
     [string]$TaskDay = "Monday",
 
-    [string]$TaskTime = "03:17"
+    [string]$TaskTime = "03:17",
+
+    [ValidateSet('Highest', 'Limited')]
+    [string]$RunLevel = 'Highest'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -141,7 +158,10 @@ $trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek $TaskDay -At $TaskTime
 # Run as the interactive user (claude -p needs the USER's ~/.claude.json MCP config).
 # RunLevel Highest keeps parity with the inventory collector; registration requires
 # elevation (script is [INTERACTIVE-ONLY]).
-$principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -RunLevel Highest -LogonType Interactive
+# RunLevel Limited (#6053): the seat registers the task under its own account with its
+# own token -- neither `claude -p` nor `save_snapshot` needs the right to elevate, so a
+# seat that cannot ask for an admin window can still install the weekly snapshot.
+$principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -RunLevel $RunLevel -LogonType Interactive
 
 # Best-effort: -StartWhenAvailable runs a missed fire (machine off) on wake.
 $settings = New-ScheduledTaskSettingsSet `
@@ -163,7 +183,12 @@ if ($DryRun) {
     Write-Host "================================================================" -ForegroundColor Cyan
     Write-Host ""
     Write-Host "Snapshot script exists: $((Test-Path $snapshotScript)) | pwsh: $pwshPath"
-    Write-Host "To register (elevated): re-run without -DryRun"
+    if ($RunLevel -eq 'Highest') {
+        Write-Host "To register (elevated): re-run without -DryRun"
+    }
+    else {
+        Write-Host "To register (ordinary rights, no admin window): re-run without -DryRun"
+    }
     exit 0
 }
 
@@ -182,7 +207,7 @@ Register-ScheduledTask -TaskName $taskName `
     -Settings $settings -Description $description | Out-Null
 
 Write-Host "Installed scheduled task: $taskName" -ForegroundColor Green
-Write-Host "  Trigger      : Weekly on $TaskDay at $TaskTime | Principal: $env:USERNAME (Highest)"
+Write-Host "  Trigger      : Weekly on $TaskDay at $TaskTime | Principal: $env:USERNAME ($RunLevel)"
 Write-Host "  Snapshot run : $snapshotScript"
 Write-Host "  Output       : <shared>/tool-usage-snapshots/$($env:COMPUTERNAME.ToLower())-{date}.json"
 Write-Host ""
