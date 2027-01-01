@@ -135,16 +135,20 @@ Descriptions dérivées de l'en-tête `.SYNOPSIS` de chaque script (source de v�
 
 #### Lancer vitest : la casse de la lettre du lecteur
 
-Sur Windows, `node D:/.../vitest.mjs run --root D:/...` lancé depuis un dossier courant en `d:`
-mélange deux casses : Node charge le même fichier deux fois, sous deux URL différentes, et la
-suite échoue sur **« Vitest failed to find the runner »** — un message qui ne dit rien de sa
-cause (incident po-2023, 24 → 28/11 ; reproduit sur po-204 le 29/11). L'arbre des dépendances
-peut être parfaitement sain : l'incident a été observé sur un arbre que la sonde
-`diagnostic/check-node-tree-integrity.py` juge `OK`.
+Sur Windows, `node <lecteur>:/.../vitest.mjs run --root ...` mélange deux casses de la lettre du
+lecteur : Node charge le même fichier deux fois, sous deux URL différentes. Deux effets mesurés :
+
+- **Les mocks n'ont aucun effet, sans rien dire** (#6068) : point d'entrée écrit en `d:` **et**
+  `--root` donné. La suite tourne sur les vrais modules ; sur ai-01, le 01/01/2027, elle a écrasé
+  deux vrais fichiers du clone principal. Depuis jsboige-mcp-servers#2589, la suite du RSM refuse
+  de démarrer : « vi.mock has no effect in this run ».
+- **« Vitest failed to find the runner »** : point d'entrée en `D:` depuis un dossier courant en
+  `d:` (incident po-2023, 24 → 28/11). L'arbre des dépendances peut être parfaitement sain : la
+  sonde `diagnostic/check-node-tree-integrity.py` le jugeait `OK`.
 
 **Lancer depuis le dossier du paquet, en chemins relatifs** — `npx vitest run` dans
-`mcps/internal/servers/roo-state-manager`, ou `npm --prefix <paquet> run test:run`.
-Jamais un chemin absolu dont la casse de lecteur diffère du dossier courant.
+`mcps/internal/servers/roo-state-manager`, ou `npm --prefix <paquet> run test:run -- <fichiers>`.
+Jamais `node .../vitest.mjs` avec un chemin absolu.
 
 ### Maintenance & Cleanup
 
