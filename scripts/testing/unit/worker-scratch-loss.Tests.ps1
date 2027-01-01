@@ -11,7 +11,7 @@ BeforeAll {
     $script:workerScript = Join-Path $projectRoot "scripts/scheduling/start-claude-worker.ps1"
 
     function Write-Log { param([string]$Message, [string]$Level = 'INFO') $script:logged += "[$Level] $Message" }
-    $null = . (Join-Path $PSScriptRoot 'Import-WorkerFunctions.ps1') -Name @('Add-ScratchRule', 'Get-ScratchEntryNames', 'Update-ScratchLoss')
+    $null = . (Join-Path $PSScriptRoot 'Import-WorkerFunctions.ps1') -Name @('Add-ScratchRule', 'Get-ScratchEntryNames', 'Update-ScratchLoss', 'Get-ScratchLossNote')
 
     $tokens = $null; $errors = $null
     $script:ast = [System.Management.Automation.Language.Parser]::ParseFile($script:workerScript, [ref]$tokens, [ref]$errors)
@@ -106,22 +106,15 @@ Describe 'Worker scratch (#6064)' {
     }
 
     It 'the [RESULT] comment gives the count and no name' {
-        # The shipped `if` of Mark-TaskAsComplete, executed as is.
-        $block = $script:ast.Find({ param($n)
-                $n -is [System.Management.Automation.Language.IfStatementAst] -and
-                $n.Clauses[0].Item1.Extent.Text -eq '$script:ScratchLoss.Count -gt 0' -and
-                $n.Extent.Text -match 'SCRATCH_LOSS'
-            }, $true)
-        $block | Should -Not -BeNullOrEmpty
-        $Body = '[RESULT] lane: PASS'
+        Get-ScratchLossNote | Should -BeExactly ''
         $script:ScratchLoss = @('private-name-1', 'private-name-2')
-        . ([scriptblock]::Create($block.Extent.Text))
-        $Body | Should -Match '\[SCRATCH_LOSS\] 2 entries'
-        $Body | Should -Not -Match 'private-name'
+        $note = Get-ScratchLossNote
+        $note | Should -Match '\[SCRATCH_LOSS\] 2 entries'
+        $note | Should -Not -Match 'private-name'
 
-        $Body = '[RESULT] lane: PASS'
-        $script:ScratchLoss = @()
-        . ([scriptblock]::Create($block.Extent.Text))
-        $Body | Should -Be '[RESULT] lane: PASS'
+        $complete = $script:ast.Find({ param($n)
+                $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Mark-TaskAsComplete'
+            }, $true)
+        $complete.Body.Extent.Text | Should -Match '\$Body \+= Get-ScratchLossNote'
     }
 }

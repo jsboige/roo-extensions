@@ -1704,7 +1704,7 @@ function Add-ScratchRule {
 
     return (@(
         "## Your scratch, and what is not yours"
-        "- Put temporary files in ``.tmp/`` under your current working directory. Delete only the files you created yourself in this run."
+        "- Put temporary files in ``.tmp/`` under your current working directory. There, delete only the files you created yourself in this run."
         "- Delete nothing else outside your current working directory, neither by a command nor by a script file you run: the ``.tmp/`` of the main clone belongs to a live interactive session."
         "- Disk full: do not free space yourself. Stop, and end with ``STATUS: wait``, the missing space as REASON and ``RESUME_WHEN: timeout_hours:6``."
         ""
@@ -1750,6 +1750,15 @@ function Update-ScratchLoss {
         $Shown = @($script:ScratchLoss | Select-Object -First 100) -join ', '
         Write-Log "Scratch count (#6064): $($script:ScratchLoss.Count) of the $($Before.Count) entries of $(Join-Path $Root '.tmp') disappeared during the model's run: $Shown" "WARN"
     }
+}
+
+function Get-ScratchLossNote {
+    <#
+    .SYNOPSIS
+    The [SCRATCH_LOSS] paragraph of a [RESULT] comment (#6064); empty when nothing disappeared.
+    #>
+    if ($script:ScratchLoss.Count -eq 0) { return "" }
+    return "`n`n[SCRATCH_LOSS] $($script:ScratchLoss.Count) entries of the main clone's ``.tmp/`` disappeared while the model ran. That folder belongs to the interactive session of this seat; the session may have removed them itself. Names: worker log of this run. (#6064)"
 }
 
 function Build-GitHubPrompt {
@@ -2103,9 +2112,7 @@ function Mark-TaskAsComplete {
                         $Body += "`n`n[SUBMODULE_SKIPPED] #5386 point 2 — pointe submodule déjà livrée (Delivered = contenu déjà sur origin/main ; OnRemote = déjà publiée sous une réf distante) : rien poussé, pointeur remis sur main.`n$SubmodSkipLines"
                     }
                     # #6064: count only, the names stay in the local log.
-                    if ($script:ScratchLoss.Count -gt 0) {
-                        $Body += "`n`n[SCRATCH_LOSS] $($script:ScratchLoss.Count) entries of the main clone's ``.tmp/`` disappeared while the model ran. That folder belongs to the interactive session of this seat; the session may have removed them itself. Names: worker log of this run. (#6064)"
-                    }
+                    $Body += Get-ScratchLossNote
                     # #5386 point 3: the refusal must be visible in EVERY verdict, not only the
                     # BLOCKED one — a run can deliver a PR (or reconcile artifacts) and still
                     # leave uncommitted submodule work behind, preserved nowhere but the kept
