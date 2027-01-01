@@ -69,7 +69,7 @@ Describe 'Worker scratch (#6064)' {
     It 'sees the whole folder go' {
         $root = New-Clone @('only')
         $before = Get-ScratchEntryNames -Root $root
-        Remove-Item -LiteralPath (Join-Path $root '.tmp') -Recurse
+        Remove-Item -LiteralPath (Join-Path $root '.tmp') -Recurse -Force  # a dot-folder is hidden on Linux
         Update-ScratchLoss -Before $before -Root $root
         $script:ScratchLoss.Count | Should -Be 1
     }
