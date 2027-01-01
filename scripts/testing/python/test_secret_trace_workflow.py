@@ -21,11 +21,20 @@ sans pouvoir relire ou qui meurt sans manifeste n'est pas rapporte « rien ecrit
 ce qu'il n'etablit pas, cet organe le mesure, et un fichier qu'il n'a pas pu relire
 n'est pas declare verifie.
 
+#6083 (01/01/2027) : par empreinte seule, la forme « hex » ne lisait que les
+minuscules et la forme « alnum » demandait 40 caracteres. Une valeur de 32 hex en
+majuscules n'etait vue que par « cle = valeur », donc pas derriere un nom qui
+continue apres `API_KEY` : comptee 1 sur 2 sur un vrai siege, et `--apply` rendait
+« masque et verifie » avec la valeur encore la. Les cas jouent les trois contextes.
+
 Stdlib `unittest` seulement, sans reseau : `unittest discover -s
 scripts/testing/python` tourne en CI sur ubuntu. Toutes les valeurs sont
 SYNTHETIQUES : des mots joints par des tirets (trop courts pour la forme « alnum »,
-pas hexadecimaux, jamais precedes d'un mot-cle), et un jeton hexadecimal construit
-par repetition.
+pas hexadecimaux, jamais precedes d'un mot-cle), et des jetons construits par
+repetition - un hexadecimal de 64 (minuscules), un de 32 en majuscules ou de casse
+mixte, un alphanumerique de 36 qui n'est pas hexadecimal. Dans un corpus, un jeton
+suit soit un mot-cle (`OPENAI_API_KEY=`), soit un nom qui continue apres `API_KEY`
+(`VLLM_API_KEY_MEDIUM=`), que la forme « cle = valeur » ne lit pas.
 """
 
 import contextlib
@@ -49,6 +58,9 @@ SHARED_ENV = "ROOSYNC_SHARED_PATH"
 ODD = "-".join(("zeta", "liquide", "avion", "42"))          # 23 caracteres
 TRICKY = "vivier" + chr(34) + "plume" + chr(92) + "3"      # guillemet et antislash
 HEXISH = "ab12" * 16                                        # 64 hex : la forme « hex » le voit
+HEXISH_UPPER = "AB12" * 8                                    # 32 hex en majuscules (#6083)
+HEXISH_MIXED = "Ab12" * 8                                    # 32 hex sans casse uniforme (#6083)
+WORDISH = "Zz9-" * 9                                         # 36 alphanumeriques, pas hex (#6083)
 FILLER = "la trace du jour, 12:00, rien a signaler ici\n"   # ne produit aucun candidat
 NO_SUCH_PREFIX = "c0ffee00"                                 # prefixe absent des corpus
 
@@ -280,6 +292,70 @@ class WorkflowTestCase(unittest.TestCase):
                                   "traces", "--claude-root", self.traces)
         self.assertEqual(code, 3, doc)
         self.assertEqual(doc["summary"]["occurrences"], 3)
+
+    # -- #6083 : par empreinte seule, ni la casse ni 8 caracteres de moins ne cachent une valeur --
+
+    def count_by_fingerprint(self, value, lines):
+        """Le VRAI script par empreinte seule, sur un fichier des lignes donnees :
+        (code, document). Les lignes jouent les contextes d'un vrai fichier
+        d'environnement et d'un transcript : un nom qui continue apres `API_KEY`
+        (la forme « cle = valeur » ne le voit pas), la valeur nue, du JSON."""
+        self.write(self.traces / "f.txt", "".join(lines))
+        digest = hashlib.sha256(value.encode("utf-8")).hexdigest()
+        return self.run_json("--sha256-prefix", digest[:16], "--surface", "traces",
+                             "--claude-root", self.traces)
+
+    def test_hex_is_a_candidate_whatever_its_case_by_fingerprint_only(self):
+        """#6083 : 32 hex en majuscules (ou de casse mixte) comptaient 0 par empreinte
+        seule hors d'une ligne « ...API_KEY = valeur » ; la forme « hex » ne lisait que
+        les minuscules. Meme compte qu'une valeur en minuscules."""
+        lines_for = lambda value: ("VLLM_API_KEY_MEDIUM=%s\n" % value,
+                                   "cle recue : %s\n" % value,
+                                   json.dumps({"out": "cle=" + value}) + "\n")
+        for value in (HEXISH_UPPER, HEXISH_MIXED, HEXISH):
+            with self.subTest(value=value):
+                code, doc = self.count_by_fingerprint(value, lines_for(value))
+                self.assertEqual(code, 3, doc)
+                self.assertEqual(doc["summary"]["occurrences"], 3, doc)
+
+    def test_alnum_value_of_32_to_39_characters_is_a_candidate_by_fingerprint_only(self):
+        """#6083 : la forme « alnum » demandait 40 caracteres ; 32 a 39 n'etaient vus
+        que par « cle = valeur ». Le plancher est celui de « hex »."""
+        for value in (WORDISH[:32], WORDISH):
+            with self.subTest(length=len(value)):
+                code, doc = self.count_by_fingerprint(
+                    value, ("VLLM_API_KEY_MEDIUM=%s\n" % value, "puis %s et %s\n" % (value, value)))
+                self.assertEqual(code, 3, doc)
+                self.assertEqual(doc["summary"]["occurrences"], 3, doc)
+
+    def test_a_value_shorter_than_32_is_still_outside_the_shapes_and_it_is_said(self):
+        """Le plancher reste 32 : en dessous, par empreinte seule, la valeur n'est pas
+        vue et la limite est ecrite (comme toute forme inconnue)."""
+        code, doc = self.count_by_fingerprint(WORDISH[:31], ("VLLM_API_KEY_MEDIUM=%s\n" % WORDISH[:31],))
+        self.assertEqual(code, 0, doc)
+        self.assertEqual(doc["summary"]["occurrences"], 0, doc)
+        self.assertTrue(any("empreinte seule" in line for line in doc.get("limits", [])), doc)
+
+    def test_apply_with_a_fingerprint_only_masks_an_uppercase_hex_everywhere(self):
+        """#6083 : empreinte seule + `--apply` rendait « masque et verifie » (code 6)
+        alors que la valeur restait dans le fichier : seule la ligne « ...API_KEY= »
+        etait vue. Toutes les occurrences partent, la relecture en lit 0."""
+        self.write(self.traces / "a.txt", "OPENAI_API_KEY=%s\nVLLM_API_KEY_MEDIUM=%s\n"
+                   % (HEXISH_UPPER, HEXISH_UPPER))
+        self.write(self.traces / "b.txt", "recu %s\n" % HEXISH_UPPER)
+        digest = hashlib.sha256(HEXISH_UPPER.encode("utf-8")).hexdigest()
+        manifest = self.tmp / "manifest.json"
+        code, doc = self.run_json("--sha256-prefix", digest[:16], "--surface", "traces",
+                                  "--claude-root", self.traces, "--apply", "--manifest", manifest)
+        self.assertEqual(code, 6, doc)
+        self.assertEqual(doc["summary"]["occurrences"], 3, doc)
+        self.assertTrue(doc["apply"]["verified"], doc)
+        self.assertEqual(doc["apply"]["remaining"], [], doc)
+        for name in ("a.txt", "b.txt"):
+            data = (self.traces / name).read_bytes()
+            self.assertNotIn(HEXISH_UPPER.encode("utf-8"), data)
+            self.assertIn(b"[REDACTED:", data)
+        self.assertNotIn(HEXISH_UPPER, json.dumps(doc))
 
     def test_file_above_the_former_limit_is_read(self):
         """Un fichier au-dela de l'ancien seuil de saut (64 Mo) est lu, pas saute."""

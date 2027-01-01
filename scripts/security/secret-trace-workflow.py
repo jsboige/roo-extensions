@@ -38,11 +38,13 @@ Comment une occurrence est reconnue (depuis la revue du 28/12, PR #5909) :
   n'est pas dans la liste des motifs est donc trouvee, et la verification apres
   `--apply` utilise cette meme recherche ;
 * **empreinte seule** (`--sha256`, `--md5`, ou leur prefixe) : les candidats sont les
-  formes generiques (hex, alnum, JWT, `clé = valeur`), retenus si leur empreinte
-  correspond. Une empreinte complete est comparee **en entier** ; 8 hex = un prefixe,
-  et il faut le dire (`--sha256-prefix`). Avec `--apply`, la valeur est reprise du
-  fichier lu (le candidat dont l'empreinte correspond) et part au delegue par
-  l'environnement ; deux candidats distincts de meme empreinte = refus, raison affichee ;
+  formes generiques (hex de 32 caracteres sans distinction de casse, alnum de 32, JWT,
+  `clé = valeur`), retenus si leur empreinte correspond (#6083 : une valeur que ces
+  formes ne lisent pas n'est pas vue). Une empreinte complete est comparee **en
+  entier** ; 8 hex = un prefixe, et il faut le dire (`--sha256-prefix`). Avec
+  `--apply`, la valeur est reprise du fichier lu (le candidat dont l'empreinte
+  correspond) et part au delegue par l'environnement ; deux candidats distincts de
+  meme empreinte = refus, raison affichee ;
 * **gros fichiers** : lus par blocs avec chevauchement (aucune taille n'est sautee) ;
   le delegue a sa propre borne (64 Mo) - `--max-size-mb` lui en transmet une autre ;
   au-dela de son seuil de flux (64 Mo) il lit, ecrit et relit un fichier par blocs,
@@ -112,7 +114,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
@@ -133,9 +135,17 @@ SNAPSHOT_NAME_RX = re.compile(r"@v\d+$")
 
 # Formes de candidats : un jeton hexadecimal, une cle alphanumerique, un JWT,
 # une valeur qui suit un nom de variable ou un en-tete.
+#
+# Par empreinte seule, ces formes sont les seuls candidats : ce qu'elles ne lisent
+# pas n'est pas vu, et le recompte rend 0. « hex » ne lisait que les minuscules et
+# « alnum » demandait 40 caracteres (#6083) : une valeur de 32 hex en majuscules
+# n'etait vue que par « cle = valeur », donc pas derriere un nom qui continue apres
+# `API_KEY` - comptee 1 sur 2 sur un vrai siege, et `--apply` rendait « masque et
+# verifie » avec la valeur encore la. Le plancher est 32 pour les deux, et « hex »
+# se lit sans distinction de casse.
 SHAPES = {
-    "hex": r"(?<![0-9a-fA-F])[0-9a-f]{32,128}(?![0-9a-fA-F])",
-    "alnum": r"(?<![A-Za-z0-9_\-])[A-Za-z0-9_\-]{40,120}(?![A-Za-z0-9_\-])",
+    "hex": r"(?<![0-9a-fA-F])[0-9a-fA-F]{32,128}(?![0-9a-fA-F])",
+    "alnum": r"(?<![A-Za-z0-9_\-])[A-Za-z0-9_\-]{32,120}(?![A-Za-z0-9_\-])",
     "jwt": r"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}(?![A-Za-z0-9_\-])",
     "kv": r"(?i)(?:bearer|token|api[_-]?key|apikey|secret)[\s:=]+([A-Za-z0-9_\-\.]{20,120})",
 }

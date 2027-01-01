@@ -1,9 +1,15 @@
 # Workflow de retrait d'un secret des traces
 
-**Version :** 1.4.0
+**Version :** 1.5.0
 **Origine :** 28/12/2026 — lane `myia-ai-01:LivresAgités` ; le jeton MCP actif est
 apparu en clair dans la sortie d'une commande de session (listage des routes REST
 `/mcp`). Organe : `scripts/security/secret-trace-workflow.py`.
+**1.5.0 :** 01/01/2027 — #6083 : par empreinte seule, la forme « hex » ne lisait que les
+minuscules et « alnum » demandait 40 caractères ; une valeur de 32 hex en majuscules
+n'était vue que par `clé = valeur` — comptée 1 sur 2 sur un vrai siège, et `--apply`
+rendait « masqué et vérifié » avec la valeur encore là. Hex se lit sans distinction de
+casse, `alnum` descend à 32. Mesure (po-2027, un transcript de 296 Mo, recompte) :
++3,5 % sur les meilleurs tours, bruit du même ordre.
 **1.4.0 :** 31/12/2026 — #6011 : le geste délégué peut avoir **écrit sans avoir pu relire**
 (le délégué répond `6`, `written-unverified`) ; l'organe lit alors le **manifeste
 d'abord** et ne dit « vérifié » que de ce qu'il a lui-même relu — un fichier délégué
@@ -66,10 +72,10 @@ ce code serait une divergence de plus.
 | Mode | Recherche | Mesure (ai-01, 29/12/2026, 69 transcriptions, 73 Mo) |
 |---|---|---|
 | **valeur connue** (`--secret-file`) | la valeur elle-même : ses octets littéraux, plus sa forme échappée JSON (une transcription JSON la conserve ainsi). Recherche directe ; les formes génériques ne sont pas lancées — un candidat de forme ne compte que si son empreinte est celle de la valeur, c'est donc la valeur elle-même, déjà trouvée | 0,4 s |
-| **empreinte seule** (`--sha256`, `--md5`, ou un préfixe) | les formes génériques : hexadécimal 32–128, alphanumérique 40–120, JWT, `clé = valeur` ; un candidat est retenu si son empreinte correspond | 8,3 s (≈ 9 Mo/s) |
+| **empreinte seule** (`--sha256`, `--md5`, ou un préfixe) | les formes génériques : hexadécimal 32–128 sans distinction de casse, alphanumérique 32–120, JWT, `clé = valeur` ; un candidat est retenu si son empreinte correspond | 8,3 s (≈ 9 Mo/s) |
 
 - **Limite déclarée** : par empreinte seule, une valeur dont la forme n'est pas dans la
-  liste n'est **pas vue**. La sortie le dit (`LIMITE` en texte, `limits` en JSON) ; pour
+  liste n'est **pas vue** — ni plus courte que 32 caractères. La sortie le dit (`LIMITE` en texte, `limits` en JSON) ; pour
   chercher la valeur elle-même, passer `--secret-file`.
 - **Empreinte complète** : `--sha256` et `--md5` sont comparés en entier ; 8 hexadécimaux
   sont un préfixe, et il faut le dire (`--sha256-prefix`, `--md5-prefix`).
