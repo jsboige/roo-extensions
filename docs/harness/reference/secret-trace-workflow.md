@@ -17,8 +17,12 @@ correspond) et un champ `*_SHA256_8` n'est ni compté ni masqué.
 minuscules et « alnum » demandait 40 caractères ; une valeur de 32 hex en majuscules
 n'était vue que par `clé = valeur` — comptée 1 sur 2 sur un vrai siège, et `--apply`
 rendait « masqué et vérifié » avec la valeur encore là. Hex se lit sans distinction de
-casse, `alnum` descend à 32. Mesure (po-2027, un transcript de 296 Mo, recompte) :
-+3,5 % sur les meilleurs tours, bruit du même ordre.
+casse, `alnum` descend à 32. Mesure (po-2027, lecture seule) : un transcript de 296 Mo,
++3,5 % sur les meilleurs tours, bruit du même ordre ; sur un dossier réel de traces
+(1,37 Gio), les candidats « alnum » passent de 838 895 à 2 700 390 (× 3,2), « hex » de
+286 606 à 287 016, les deux autres formes inchangées, et la **durée ne bouge pas** :
+médiane 320,9 s avant contre 320,1 s après (−0,3 %), alors que l'amplitude entre deux
+tours d'un même organe va de 7 % à 28 %.
 **1.4.0 :** 31/12/2026 — #6011 : le geste délégué peut avoir **écrit sans avoir pu relire**
 (le délégué répond `6`, `written-unverified`) ; l'organe lit alors le **manifeste
 d'abord** et ne dit « vérifié » que de ce qu'il a lui-même relu — un fichier délégué
@@ -81,7 +85,7 @@ ce code serait une divergence de plus.
 | Mode | Recherche | Mesure (ai-01, 29/12/2026, 69 transcriptions, 73 Mo) |
 |---|---|---|
 | **valeur connue** (`--secret-file`) | la valeur elle-même : ses octets littéraux, plus sa forme échappée JSON (une transcription JSON la conserve ainsi). Recherche directe ; les formes génériques ne sont pas lancées — un candidat de forme ne compte que si son empreinte est celle de la valeur, c'est donc la valeur elle-même, déjà trouvée | 0,4 s |
-| **empreinte seule** (`--sha256`, `--md5`, ou un préfixe) | les formes génériques : hexadécimal 32–128 sans distinction de casse, alphanumérique 32–120, JWT, `clé = valeur` ; un candidat est retenu si son empreinte correspond | 8,3 s (≈ 9 Mo/s) |
+| **empreinte seule** (`--sha256`, `--md5`, ou un préfixe) | les formes génériques : hexadécimal 32–128 sans distinction de casse, alphanumérique 32–120, JWT, `clé = valeur` ; un candidat est retenu si son empreinte correspond | 8,3 s (≈ 9 Mo/s) ; en 1.6.0, po-2027, dossier réel de 1,37 Gio : 320,1 s (≈ 4,3 Mo/s), médiane de 3 tours, écart −0,3 % |
 
 - **Limite déclarée** : par empreinte seule, une valeur dont la forme n'est pas dans la
   liste n'est **pas vue** — ni plus courte que 32 caractères. La sortie le dit (`LIMITE` en texte, `limits` en JSON) ; pour
