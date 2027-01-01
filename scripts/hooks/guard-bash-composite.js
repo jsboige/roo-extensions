@@ -52,13 +52,15 @@
 // ni une enveloppe est LA commande : un `rm` qui suit est un argument
 // (`sudo echo rm -f x` passe).
 // Ne sont PAS une commande : un texte entre guillemets (`bash -c "rm …"`,
-// `docker exec … bash -c "rm …"`), le corps d'un here-document, un commentaire.
+// `docker exec … bash -c "rm …"`), le corps d'un here-document (hormis ses
+// substitutions, quand le delimiteur n'est pas quote : le corps est alors
+// developpe par bash), un commentaire.
 // Exception : le texte donne a `eval` est du shell, relu comme tel —
 // `eval "rm -f x"` est refuse.
 // `git rm` n'est pas `rm` : il passe dans les DEUX volets (#6033).
 // Limites assumees, mesurees (sonde a 163 formes) : un `rm` lance par un fichier
-// de script, sans chemin (`| xargs rm`), par un autre programme (`find … -exec`,
-// `ssh`, `docker exec`, `npm exec`), dans une branche de `case`, derriere une
+// de script, par un autre programme (`find … -exec`, `ssh`, `docker exec`,
+// `npm exec`), dans une branche de `case`, derriere une
 // variable (`${RM} -f x`, `eval "$CMD"`), sous une enveloppe hors table
 // (`strace`) ou une option longue a argument separe (`sudo --user bob rm`) ;
 // `cmd & rm x` (un `&` seul n'est pas un separateur compose) ; la fin d'une
@@ -109,11 +111,11 @@
 //      portait `[\w.-]+` dans une chaine non brute : `SyntaxWarning` sur
 //      Python 3.12+.
 // Les neuf defauts injectes dans le code de #6047 que la suite ne voyait pas
-// sont chacun contre-epreuves par une ligne de test (201 assertions) ; la
+// sont chacun contre-epreuves par une ligne de test (210 assertions) ; la
 // preuve de mutation est dans la PR de ce correctif.
 //
 // Revue ai-01 du 01/01 (sur rx#6055, APPROUVEE) : six points, aucun bloquant.
-// Les quatre FAUX REFUS ci-dessous sont corriges — ils etaient des refus a
+// Les cinq FAUX REFUS ci-dessous sont corriges — ils etaient des refus a
 // tort, sur des formes ou aucun `rm` n'est lance :
 //   A. `$$'` n'est pas une chaine ANSI-C : `$$` est le PID, le guillemet qui
 //      suit est ordinaire. Lu comme ANSI-C, la chaine avalait la suite.
@@ -130,6 +132,17 @@
 //      `-A3` = valeur attachee) : `grep -nA 3 'rm -rf y' f` est un motif.
 //   E. `git log --grep <motif>` cherche dans les messages : le motif n'est
 //      pas une commande.
+// Les trois DETECTIONS que la revue dit encore rater (point 6) sont corrigees
+// ici — ce sont des suppressions REELLES que la garde laissait passer :
+//   F. Sous `xargs`, les operandes du `rm` viennent de l'ENTREE STANDARD :
+//      `cat liste | xargs rm` supprime les fichiers de la liste, sans qu'aucun
+//      chemin soit ecrit. La limite « `| xargs rm` » est levee.
+//   G. Le corps d'une SUBSTITUTION est un shell : `x="$(rm -rf y)"` supprime,
+//      meme sans separateur dans la commande. Une commande qui porte une
+//      substitution n'est donc plus « simple ».
+//   H. Le corps d'un here-document a delimiteur NON quote est DEVELOPPE par
+//      bash : la substitution qu'il porte est lancee (`cat <<EOF` suivi de
+//      `$(rm -rf y)`). Un delimiteur quote reste litteral.
 //
 // Câblage (detail : docs/harness/reference/bash-composite-guard.md) :
 //   settings harness -> hooks.PreToolUse -> matcher "Bash"
@@ -734,7 +747,13 @@ function rmInCommandPosition(stage) {
     if (KEYWORD.test(body)) continue;
     const name = commandName(body);
     if (name === "") continue;
-    if (name === "rm") return namesTarget(words.slice(k + 1));
+    if (name === "rm") {
+      // Sous `xargs`, les operandes du `rm` viennent de l'ENTREE STANDARD :
+      // `cat liste | xargs rm -f` supprime les fichiers de la liste sans
+      // qu'aucun chemin soit ecrit (revue ai-01 du 31/12, #6033).
+      if (wrap === WRAPPER.xargs) return true;
+      return namesTarget(words.slice(k + 1));
+    }
     if (name === "eval") {
       // Les arguments de `eval` sont du texte de shell, relu comme tel : le mot
       // de commande s'y lit apres une seconde interpretation (`eval "rm -f x"`).
@@ -759,13 +778,16 @@ function shellText(command) {
   let pending = [];
   for (const line of command.split("\n")) {
     if (pending.length > 0) {
-      const { delimiter, dash } = pending[0];
+      const { delimiter, dash, quoted } = pending[0];
       const isEnd = line === delimiter || (dash && line.replace(/^\t+/, "") === delimiter);
       // Le CORPS d'un here-document est du texte, pas une commande ; son
       // MARQUEUR DE FIN reste dans le texte : relu, le here-document se
       // ferme la ou il doit se fermer — sinon la suite (`rm -rf y`) passe
       // pour du corps (revue ai-01 du 31/12, #6033).
-      out.push(isEnd ? line : "");
+      // Un delimiteur NON quote : le corps est DEVELOPPE par bash, donc ses
+      // substitutions sont lancees — elles sont relues, le reste du corps
+      // n'est que du texte (revue ai-01 du 31/12, #6033).
+      out.push(isEnd ? line : quoted ? "" : heredocSubstitutions(line));
       if (isEnd) pending.shift();
       continue;
     }
@@ -774,6 +796,39 @@ function shellText(command) {
     pending = scanned.hereDocs;
   }
   return out.join("\n");
+}
+
+// Les substitutions d'un CORPS de here-document a delimiteur NON quote : ce
+// corps est DEVELOPPE par bash, donc `$( … )` y est LANCE. Les quotes du corps
+// ne protegent rien — seul l'antislash echappe — : `cat <<EOF` suivi de
+// `'$(rm -rf y)'` supprime quand meme (revue ai-01 du 31/12, #6033). Rend le
+// TEXTE des substitutions, pour que l'analyse les relise comme des etapes.
+function heredocSubstitutions(line) {
+  const out = [];
+  for (let i = 0; i < line.length; i += 1) {
+    const c = line[i];
+    if (c === "\\") {
+      i += 1;
+      continue;
+    }
+    if (c === "`") {
+      const end = line.indexOf("`", i + 1);
+      const stop = end === -1 ? line.length : end;
+      out.push(line.slice(i, stop + 1));
+      i = stop;
+      continue;
+    }
+    if (c === "$" && line[i + 1] === "(") {
+      if (line[i + 2] === "(") {
+        i = closingParen(line, i + 1); // arithmetique : ce n'est pas une commande
+        continue;
+      }
+      const close = closingParen(line, i + 1);
+      out.push(line.slice(i, close + 1));
+      i = close;
+    }
+  }
+  return out.join(" ");
 }
 
 function arithmeticEnd(line, start) {
@@ -843,9 +898,13 @@ function scanLine(line) {
       if (dash) j += 1;
       while (line[j] === " " || line[j] === "\t") j += 1;
       let delimiter = "";
+      let quoted = false;
       while (j < line.length && !/[\s;&|<>()]/.test(line[j])) {
         if (line[j] === "'" || line[j] === '"') {
+          // Un delimiteur QUOTE : le corps du here-document n'est pas
+          // developpe par bash (il est litteral).
           const quote = line[j];
+          quoted = true;
           j += 1;
           while (j < line.length && line[j] !== quote) {
             delimiter += line[j];
@@ -857,7 +916,7 @@ function scanLine(line) {
           j += 1;
         }
       }
-      if (delimiter !== "") hereDocs.push({ delimiter, dash });
+      if (delimiter !== "") hereDocs.push({ delimiter, dash, quoted });
       text += "<<";
       i = j;
     } else {
@@ -885,9 +944,11 @@ function isCompound(text) {
 // …)"` — le `rm` y est lance, dans la sous-commande (revue ai-01 du 31/12,
 // #6033). Le corps d'une substitution est un shell : ses separateurs sont des
 // separateurs.
+// Une substitution SANS separateur lance elle aussi son corps : `x="$(rm -rf
+// y)"` supprime (revue ai-01 du 31/12, #6033).
 function isCompoundCommand(text) {
   if (isCompound(text)) return true;
-  return splitSubstitutions(text).bodies.some((body) => isCompoundCommand(body));
+  return splitSubstitutions(text).bodies.length > 0;
 }
 
 // Decoupe la commande en segments et separateurs. `||`, `&&`, `;` et le saut de
@@ -1027,7 +1088,10 @@ process.stdin.on("end", () => {
     const payload = JSON.parse(d) || {};
     if (payload.tool_name !== "Bash") process.exit(0);
     const command = String((payload.tool_input || {}).command || "");
-    if (!SEPARATORS.test(command)) process.exit(0); // commande simple : jamais bloquee
+    // Une commande simple n'est jamais bloquee. Une SUBSTITUTION ne l'est pas
+    // non plus : le corps d'une substitution est un shell lance par l'etape
+    // (`x="$(rm -rf y)"` supprime — revue ai-01 du 31/12, #6033).
+    if (!SEPARATORS.test(command) && !/\$\(|`/.test(command)) process.exit(0);
     if (hasCdOut(command) && stagesOf(command).some(rmWordInStage)) {
       process.stderr.write(blockReason());
       process.exit(2);

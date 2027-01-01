@@ -154,6 +154,11 @@ const DENY_V3 = [
   ["enveloppe sudo", "sudo rm -rf x && git status"],
   ["enveloppe sudo avec option valuee", "sudo -u bob rm -f x && git status"],
   ["enveloppe xargs, chemin nomme", "cat list | xargs rm -f x.tmp"],
+  // Revue ai-01 du 01/01 (#6033, point 6) : sous `xargs`, les operandes du
+  // `rm` viennent de l'ENTREE STANDARD — `cat liste | xargs rm` supprime les
+  // fichiers de la liste, sans qu'aucun chemin soit ecrit.
+  ["enveloppe xargs, operandes venus de l'entree standard", "git status && cat list | xargs rm"],
+  ["enveloppe xargs, options et operands de l'entree standard", "rg motif | xargs rm -f"],
   ["antislash devant rm", "\\rm -f x; git status"],
   ["chemin absolu de rm", "/usr/bin/rm -f x && git status"],
   ["mot rm entre guillemets comme commande", '"rm" -f x && git status'],
@@ -235,7 +240,6 @@ const PASS_V3 = [
   ["commentaire en fin de ligne", "git status # rm -f out.js && cd .."],
   ["commentaire apres un separateur", "git status; # rm -f out.js"],
   ["separateur entre guillemets seulement", 'rm -f "a; b && c"'],
-  ["rm sans chemin apres un tube", "git status && cat list | xargs rm"],
   ["rm options seules et redirection, composee", "git status && rm -rf > /dev/null 2>&1"],
   ["echo du mot rm, sans cd", "echo rm -f x && git status"],
   ["rm lance depuis un fichier (limite documentee)", "printf 'rm -f x\\n' > run.sh && bash run.sh"],
@@ -403,10 +407,28 @@ const DENY_REVIEW2 = [
   // Point 1 : `$$'` n'est PAS une chaine ANSI-C — `$$` est le PID, le
   // guillemet qui suit est ordinaire. Le `rm` qui suit est reellement lance.
   ["`$$'` : le rm qui suit est lance", "true; x=$$'a\\'; rm -rf y"],
+  // Point 3 : le corps d'une substitution est un shell : `$(rm -rf y)` lance
+  // le `rm`, meme sans separateur dans la commande.
+  ["rm dans une substitution, sans separateur", 'echo "$(rm -rf y)"'],
+  ["affectation dont la substitution lance un rm", 'x="$(rm -rf y)"'],
+  // Point 6 : un corps de here-document a delimiteur NON quote est DEVELOPPE
+  // par bash — la substitution qu'il porte est lancee.
+  [
+    "rm dans le corps developpe d'un here-document",
+    "x=\"$(cat <<EOF\n$(rm -rf y)\nEOF\n)\"",
+  ],
+  [
+    "rm dans le corps developpe d'un here-document, sans substitution",
+    "cat <<EOF\n$(rm -rf y)\nEOF",
+  ],
   // Point 3 : le guillemet FERMANT d'une chaine, dans une substitution, ne
   // doit pas etre relu comme un guillemet OUVRANT — sinon la substitution
   // avale la suite et le `rm` qui suit passe.
-  ['$(cat "f") rm -rf y : le rm qui suit est lance', '$(cat "f") rm -rf y && git status'],
+  ['$(cat "f") rm -rf y : le rm qui suit est lance', '$(cat "f") rm -rf y'],
+  [
+    '$(cat "f") rm -rf y : le rm qui suit est lance (apres un separateur)',
+    '$(cat "f") rm -rf y && git status',
+  ],
 ];
 
 const PASS_REVIEW2 = [
@@ -421,6 +443,12 @@ const PASS_REVIEW2 = [
   ["motif de grep apres `-nA` (options collees)", "cd x && grep -nA 3 'rm -rf y' f"],
   ["motif de grep en chaine ANSI-C", "cd x && grep $'a\\' rm -rf y' f"],
   ["motif de grep apres `-A3` (valeur attachee)", "cd x && grep -A3 'rm -rf' fichier"],
+  // Contre-epreuve : une substitution sans `rm` ne bloque rien.
+  ["substitution sans rm", 'git status && echo "$(ls)"'],
+  ["substitution d'un fichier, sans rm", "git status && printf '%s' \"$(cat file)\""],
+  // Contre-epreuve : le corps developpe d'un here-document sans `rm` ne
+  // bloque rien.
+  ["corps developpe d'un here-document, sans rm", "cat <<EOF\n$(ls)\nEOF"],
   // Contre-epreuve : un `rm` dans une chaine double-quotee n'est pas lance.
   ['rm dans une chaine double-quotee', 'x="$(cat "f") && rm -rf y"'],
 ];

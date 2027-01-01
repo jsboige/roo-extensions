@@ -1,7 +1,7 @@
 # Hook `guard-bash-composite` — refuse les Bash composées `cd`+`rm` (#4243) et `rm <chemin>` en position de commande (#6033), avertit de l'organe redirigé dans `tail`/`head`
 
 **Script :** [`scripts/hooks/guard-bash-composite.js`](../../../scripts/hooks/guard-bash-composite.js)
-**Tests :** [`scripts/hooks/tests/guard-bash-composite.test.js`](../../../scripts/hooks/tests/guard-bash-composite.test.js) (160 assertions, exécutées en CI — job static)
+**Tests :** [`scripts/hooks/tests/guard-bash-composite.test.js`](../../../scripts/hooks/tests/guard-bash-composite.test.js) (210 assertions, exécutées en CI — job static)
 **Origine :** issue #4243, priorité user du 18/10 — 2-3 agents gelés/jour par une attente d'approbation silencieuse.
 
 ---
@@ -97,8 +97,10 @@ commande isolée, sur des fichiers nommés ; pour un worktree, délier d'abord l
 
 **Passe** (exit 0) : un texte entre guillemets (`bash -c "rm …"`, `docker exec … bash -c "rm …"` — sauf celui
 que `eval` relit), le corps
-d'un here-document (`<<EOF`, `<<-EOF`, délimiteur quoté ou nu), un commentaire, `git rm` et `git -C x rm`,
-un `rm` sans chemin (`find … | xargs rm -f`), un `rm` argument d'une commande sous enveloppe
+d'un here-document (`<<EOF`, `<<-EOF`, délimiteur quoté ou nu — sauf ses substitutions quand le
+délimiteur est nu), un commentaire, `git rm` et `git -C x rm`,
+un `rm` sans chemin (`find … | xargs rm -f` — sauf sous `xargs`, où les opérandes viennent de l'entrée
+standard), un `rm` argument d'une commande sous enveloppe
 (`sudo echo rm -f x`), une commande simple (`rm -f x` seule).
 
 **Refusées désormais, assumé** — trois formes que la suite assertait comme passantes avant #6033 :
@@ -107,9 +109,11 @@ un `rm` sans chemin (`find … | xargs rm -f`), un `rm` argument d'une commande 
 
 **Le volet 1 reste lu sur le texte brut.** La cause de l'attente silencieuse n'est pas isolée (#4243) :
 dès que la commande fait un `cd`, un `rm` entre guillemets ou dans un here-document est refusé aussi.
-C'est le seul cas où « un texte entre guillemets passe » ne tient pas. Deux mots ne sont pas un `rm`
-lancé : `git rm`, et le motif d'une recherche — `cd x && grep -nE 'rm -rf|trap' fichier` passe
-(revue de #6037, section ci-dessous).
+C'est le seul cas où « un texte entre guillemets passe » ne tient pas. Trois mots ne sont pas un `rm`
+lancé : `git rm`, le motif d'une recherche — `cd x && grep -nE 'rm -rf|trap' fichier` passe
+(revue de #6037, section ci-dessous) — et la valeur d'une option de recherche (`grep -f rm f` : `rm`
+y est le fichier des motifs ; `git log --grep 'rm -rf y'` : `rm` y est le motif cherché), revue du
+01/01 (section ci-dessous).
 
 **Limites assumées** (mesurées : sonde à 163 formes, ancienne et nouvelle garde lancées sur chacune) :
 un `rm` lancé par un fichier de script (`bash run.sh`), `find … -exec rm {} +`, un `rm` derrière `ssh`,
@@ -120,8 +124,8 @@ table (`strace rm`),
 `/usr/bin/time -f %e rm` (le mot-clé `time` lu par son chemin n'est pas reconnu), `exec -a nom rm`
 (l'argument de l'option n'est pas lu), une option longue à argument
 séparé (`sudo --user bob rm` ; la forme `--user=bob`, elle, est lue), un amalgame d'options courtes
-(`sudo -nu bob rm`), une substitution dans le corps d'un here-document à délimiteur nu (le corps passe,
-par la décision). La décision lit `rm <path>` : un `rm` sans chemin passe.
+(`sudo -nu bob rm`). La décision lit `rm <path>` : un `rm` sans chemin passe — sauf sous `xargs`, où
+les opérandes viennent de l'entrée standard (revue du 01/01).
 
 **Revue indépendante du 31/12** (sous-agent Haiku ; 58 formes à lui, rejouées par ma lane sur les deux
 versions ; verdict « FIX FIRST ») : la première
@@ -233,13 +237,49 @@ deux — les deux cas reposent sur la même lecture (le motif occupe plusieurs m
 
 **Assertions** : 191 (160 + 31 — 12 formes refusées, 19 formes passantes : les contre-épreuves
 de la revue du 31/12). Mesuré sur po-2024 : la suite d'avant reste verte, les 31 formes nouvelles
-ont le verdict attendu.
+ont le verdict attendu. La revue du 01/01 porte la suite à 210 (les 19 formes nouvelles : cinq
+faux refus, trois détections ratées, et leurs contre-épreuves).
 
 ### Une limite assumée
 
 Le cas « un `$(` fermé compté comme ouvert » est contre-épréuvé par une forme où le `rm` est, dans
 le shell réel, du **corps** de here-document : la garde refuse large (le `rm` est un mot du texte
 brut), le mutant passe. C'est le sens voulu : la garde refuse, elle ne devine pas le shell.
+
+## Revue du 01/01 sur rx#6055 — cinq faux refus, trois détections ratées (#6033)
+
+**Origine** : la revue d'ai-01 sur rx#6055 (APPROUVÉE, 01/01) a rejoué la garde sur les six points
+que son correctif laissait en l'état. Aucun ne bloque ; trois comptent le plus : la condition
+inversée de `quotedEnd()`, le guillemet fermant relu comme ouvrant dans `closingParen()`, et
+`grep -f rm f` refusé à tort. Le verdict porte aussi sur la mesure de la flotte (1 318 591 commandes
+réelles : 0 refusée→acceptée, 5 acceptée→refusée, toutes de vrais `rm -f`).
+
+**Cinq faux refus corrigés** — des formes où aucun `rm` n'est lancé et que la garde refusait :
+
+| # | Forme | Ce qui se passait | Correction |
+| --- | --- | --- | --- |
+| 1 | `true; x=$$'a\'; rm -rf y` | `$$'` était lu comme une chaîne ANSI-C : `$$` est le PID, le guillemet qui suit est ordinaire | parité des `$` : une chaîne ANSI-C commence sur un `$` **impair** (`$'a'`, `$$$'a'`) |
+| 2 | `grep $'a\' rm -rf y' f` | la condition ANSI-C de `quotedEnd()` était **inversée** : sa branche ne s'exécutait jamais, la chaîne ANSI-C était relue comme une chaîne ordinaire | condition remise dans le bon sens |
+| 3 | `$(cat "f") rm -rf y` | `closingParen()` relisait le guillemet **fermant** comme un guillemet ouvrant : la substitution avala la suite du texte, et le `rm` qui suivait passait | le guillemet fermant est consommé |
+| 4 | `grep -f rm f`, `rg -g rm f` | la **valeur d'une option** n'était pas une donnée : `rm` y est un nom de fichier, pas une commande | la valeur d'une option à argument séparé est une donnée ; les options courtes collées sont lues comme bash les lit (`-nA` = `-n -A` ; `-A3` = valeur attachée) |
+| 5 | `git log --grep 'rm -rf y'` | le motif de `git log` n'était pas couvert : il est **cherché** dans les messages, pas lancé | `git log --grep <motif>` est un motif |
+
+**Trois détections ratées corrigées** — des suppressions **réelles** que la garde laissait passer :
+
+| # | Forme | Ce qui passait | Correction |
+| --- | --- | --- | --- |
+| 6a | `cat liste \| xargs rm` | les opérandes du `rm` viennent de l'**entrée standard** : la liste est supprimée, sans qu'aucun chemin soit écrit | sous `xargs`, un `rm` est toujours un `rm` qui supprime |
+| 6b | `x="$(rm -rf y)"` | le corps d'une substitution est un shell : le `rm` part de la substitution, même sans séparateur | une commande qui porte une substitution n'est plus « simple » |
+| 6c | `cat <<EOF` + `$(rm -rf y)` | le corps d'un here-document à délimiteur **nu** est développé par bash : la substitution qu'il porte est lancée | le corps à délimiteur nu est relu (ses substitutions) ; à délimiteur quoté, il reste littéral |
+
+**Limite qui reste** (assumée, pas un oubli) : un `rm` dans un **texte** passé à un shell
+(`bash -c "rm -f x"`, `docker exec c bash -c "rm …"`) ou lancé par un **fichier de script**
+(`bash run.sh`) n'est pas vu. C'est le contrat « un texte entre guillemets n'est pas une commande » ;
+le retour de `bash -c "$(cat <<'EOF' … EOF)"` relève de cette limite, pas d'un trou.
+
+**Contre-épreuve** : chaque correction est **reinjectée** comme un défaut dans une copie du hook, et
+la ligne de test qui la couvre doit rougir — 9/9 défauts vus (les cinq faux refus, les trois
+détections, et la lecture clusterisée des options). La suite passe de 191 à 210 assertions.
 
 ## Câblage
 
