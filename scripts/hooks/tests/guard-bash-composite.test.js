@@ -393,6 +393,56 @@ for (const [name, command] of PASS_REVIEW) {
   );
 }
 
+// --- Revue ai-01 du 01/01 (#6033) : les six points de la revue ---------------
+// La revue APPROUVEE de rx#6055 liste six points ; ce bloc en porte la
+// contre-epreuve, forme par forme. Les quatre premiers sont des faux refus
+// (le `rm` est du TEXTE cherche ou un nom de fichier) ; les deux derniers sont
+// des suppressions reelles que la garde laissait passer.
+
+const DENY_REVIEW2 = [
+  // Point 1 : `$$'` n'est PAS une chaine ANSI-C — `$$` est le PID, le
+  // guillemet qui suit est ordinaire. Le `rm` qui suit est reellement lance.
+  ["`$$'` : le rm qui suit est lance", "true; x=$$'a\\'; rm -rf y"],
+  // Point 3 : le guillemet FERMANT d'une chaine, dans une substitution, ne
+  // doit pas etre relu comme un guillemet OUVRANT — sinon la substitution
+  // avale la suite et le `rm` qui suit passe.
+  ['$(cat "f") rm -rf y : le rm qui suit est lance', '$(cat "f") rm -rf y && git status'],
+];
+
+const PASS_REVIEW2 = [
+  // Point 4 : la VALEUR d'une option n'est pas une commande — `grep -f rm f`
+  // cherche dans le fichier `rm`, il ne le supprime pas.
+  ["valeur de `-f` : le fichier de motifs se nomme rm", "cd x && grep -f rm f"],
+  ["valeur de `-g` : le motif se nomme rm", "cd x && rg -g rm f"],
+  ["valeur de `-f` : le fichier de motifs de git grep se nomme rm", "cd x && git grep -f rm f"],
+  // Point 5 : `git log --grep` cherche dans les messages ; les options
+  // courtes collees (`-nA`) se lisent comme bash les lit.
+  ["motif de `git log --grep`", "cd x && git log --grep 'rm -rf y'"],
+  ["motif de grep apres `-nA` (options collees)", "cd x && grep -nA 3 'rm -rf y' f"],
+  ["motif de grep en chaine ANSI-C", "cd x && grep $'a\\' rm -rf y' f"],
+  ["motif de grep apres `-A3` (valeur attachee)", "cd x && grep -A3 'rm -rf' fichier"],
+  // Contre-epreuve : un `rm` dans une chaine double-quotee n'est pas lance.
+  ['rm dans une chaine double-quotee', 'x="$(cat "f") && rm -rf y"'],
+];
+
+for (const [name, command] of DENY_REVIEW2) {
+  const r = call("Bash", { command });
+  check(
+    "refuse (revue du 01/01): " + name,
+    r.code === 2 && r.stdout === "",
+    "exit=" + r.code + " stdout=" + r.stdout
+  );
+}
+
+for (const [name, command] of PASS_REVIEW2) {
+  const r = call("Bash", { command });
+  check(
+    "passe (revue du 01/01): " + name,
+    r.code === 0 && r.stdout === "",
+    "exit=" + r.code + " stderr=" + r.stderr
+  );
+}
+
 // Le volet 1 reste deny-wide sur le texte brut : avec un `cd`, un `rm` entre
 // guillemets ou dans un here-document est toujours refuse.
 for (const [name, command] of [

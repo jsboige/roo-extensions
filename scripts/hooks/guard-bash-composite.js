@@ -109,8 +109,27 @@
 //      portait `[\w.-]+` dans une chaine non brute : `SyntaxWarning` sur
 //      Python 3.12+.
 // Les neuf defauts injectes dans le code de #6047 que la suite ne voyait pas
-// sont chacun contre-epreuves par une ligne de test (191 assertions) ; la
+// sont chacun contre-epreuves par une ligne de test (201 assertions) ; la
 // preuve de mutation est dans la PR de ce correctif.
+//
+// Revue ai-01 du 01/01 (sur rx#6055, APPROUVEE) : six points, aucun bloquant.
+// Les quatre FAUX REFUS ci-dessous sont corriges — ils etaient des refus a
+// tort, sur des formes ou aucun `rm` n'est lance :
+//   A. `$$'` n'est pas une chaine ANSI-C : `$$` est le PID, le guillemet qui
+//      suit est ordinaire. Lu comme ANSI-C, la chaine avalait la suite.
+//   B. `quotedEnd()` : la condition ANSI-C etait INVERSEE — sa branche ne
+//      s'executait jamais, une chaine ANSI-C etait relue comme une chaine
+//      ordinaire (`grep $'a\' rm -rf y' f` : le `rm` du motif etait lu).
+//   C. `closingParen()` : le guillemet FERMANT d'une chaine, dans une
+//      substitution, etait relu comme un guillemet OUVRANT — la substitution
+//      alorsait la suite du texte (`$(cat "f") rm -rf y` : le `rm` passait ;
+//      `x="$(cat "f") && rm -rf y"` : le `rm` etait refuse a tort).
+//   D. La VALEUR d'une option n'est pas une commande : `grep -f rm f` cherche
+//      dans le fichier `rm`, il ne le supprime pas. Les options COURTES
+//      collees sont lues comme bash les lit (`-nA` = `-n -A`, valeur separee ;
+//      `-A3` = valeur attachee) : `grep -nA 3 'rm -rf y' f` est un motif.
+//   E. `git log --grep <motif>` cherche dans les messages : le motif n'est
+//      pas une commande.
 //
 // Câblage (detail : docs/harness/reference/bash-composite-guard.md) :
 //   settings harness -> hooks.PreToolUse -> matcher "Bash"
@@ -159,17 +178,21 @@ function isAnsiStart(text, i) {
     text[i] === "'" &&
     i > 0 &&
     text[i - 1] === "$" &&
-    !(i > 1 && text[i - 2] === "\\")
+    !(i > 1 && text[i - 2] === "\\") &&
+    ansiStart(text, i - 1)
   );
 }
 
-// Le `$` d'une chaine ANSI-C (`$'…'`) : il n'est pas echappe.
+// Le `$` d'une chaine ANSI-C (`$'…'`) : il n'est pas echappe. `$$` est le
+// numero de processus : le guillemet qui le suit est ORDINAIRE (`x=$$'a'`
+// lit le PID puis une chaine simple, pas une chaine ANSI-C). Le nombre de
+// `$` consecutifs qui precedent decide : pair -> ANSI-C, impair -> PID.
 function ansiStart(text, i) {
-  return (
-    text[i] === "$" &&
-    text[i + 1] === "'" &&
-    !(i > 0 && text[i - 1] === "\\")
-  );
+  if (text[i] !== "$" || text[i + 1] !== "'") return false;
+  if (i > 0 && text[i - 1] === "\\") return false;
+  let dollars = 0;
+  for (let j = i - 1; j >= 0 && text[j] === "$"; j -= 1) dollars += 1;
+  return dollars % 2 === 0;
 }
 
 // Index du guillemet fermant la region qui commence au guillemet `i` (la
@@ -242,21 +265,27 @@ function namesTarget(words) {
 // Les guillemets ne protegent pas — la cause de l'attente silencieuse n'est pas
 // isolee (#4243), le volet reste deny-wide. Seule exception (#6033) : le mot
 // `rm` nu d'une etape `git` est `git rm`, qui n'est pas `rm`.
-// Deuxieme exception (#6033, revue du 31/12) : le MOTIF d'une recherche n'est
-// pas une commande — voir `searchPatternRange`.
+// Deuxieme exception (#6033, revue du 31/12) : le MOTIF d'une recherche et la
+// VALEUR de ses options ne sont pas des commandes — voir `searchDataRanges`.
 function rmWordInStage(stage) {
   const words = stage.trim().split(/\s+/);
-  const patterns = searchPatternRange(words);
+  const data = searchDataRanges(words);
   let sawGit = false;
   for (let k = 0; k < words.length; k += 1) {
     const raw = words[k];
-    if (patterns && patterns.some((range) => k >= range[0] && k < range[1])) continue;
+    if (data && covers(data.patterns, k)) continue;
+    if (data && covers(data.values, k)) continue;
     if (sawGit && raw === "rm") continue;
     const bare = bareWord(raw);
     if (bare === "git") sawGit = true;
     if (bare === "rm" && namesTarget(words.slice(k + 1))) return true;
   }
   return false;
+}
+
+// Le mot brut d'index `k` est-il couvert par l'une des tranches `ranges` ?
+function covers(ranges, k) {
+  return ranges.some((range) => k >= range[0] && k < range[1]);
 }
 
 // Le mot BRUT, lu comme bash : guillemets et enveloppe otes.
@@ -321,9 +350,35 @@ function searchLongOptionTakesValue(tool, name) {
   return table !== undefined && table.long.split(" ").includes(name);
 }
 
-// [debut, fin) des mots bruts que couvre le MOTIF de la recherche de l'etape,
-// ou null (l'etape ne lance pas de recherche, ou son motif n'est pas lisible).
-function searchPatternRange(words) {
+// L'option `bare` prend-elle une valeur SEPAREE (le mot qui suit) ? Les
+// options courtes collees sont lues comme bash les lit : `-nA` = `-n -A` (la
+// valeur de `A` est le mot SUIVANT), `-A3` = `-A` avec la valeur ATTACHEE,
+// `-An3` = `-A` avec la valeur attachee `n3`. La premiere lettre qui prend une
+// valeur la consomme ; si l'amas continue apres elle, la valeur y est attachee
+// (revue ai-01 du 31/12, #6033 : `grep -nA 3 'rm -rf y'`). Rend l'option
+// trouvee (la lettre ou le nom long) ou null.
+function optionTakesSeparateValue(bare, tool) {
+  const long = /^--([A-Za-z][A-Za-z-]*)$/.exec(bare);
+  if (long) return searchLongOptionTakesValue(tool, long[1]) ? long[1] : null;
+  const short = /^-([A-Za-z]+)(.*)$/.exec(bare);
+  if (!short) return null;
+  const letters = short[1];
+  const rest = short[2];
+  for (let j = 0; j < letters.length; j += 1) {
+    if (!searchOptionTakesValue(tool, letters[j])) continue;
+    if (j < letters.length - 1) return null; // la valeur est attachee a l'amas
+    return rest === "" ? letters[j] : null;
+  }
+  return null;
+}
+
+// Les mots bruts d'une etape qui sont des DONNEES, pas des commandes : le
+// MOTIF d'une recherche (le texte cherche) et la VALEUR de ses options (un
+// fichier de motifs, un compte, un motif de `git log --grep`). Un `rm` qui s'y
+// trouve n'est pas lance : il est cherche, ou c'est un nom de fichier (revue
+// ai-01 du 31/12, #6033 : `grep -f rm f`, `git log --grep 'rm -rf y'`).
+// Rend `{ patterns, values }`, ou null (l'etape ne lance pas de recherche).
+function searchDataRanges(words) {
   let sawGit = false;
   let wrap = null;
   let lead = 0;
@@ -360,13 +415,14 @@ function searchPatternRange(words) {
     const name = commandName(bare);
     if (name === "") continue;
     if (KEYWORD.test(name)) continue;
-    if (sawGit && name === "grep") return patternRange(words, k + 1, "git grep");
+    if (sawGit && name === "grep") return patternRanges(words, k + 1, "git grep");
+    if (sawGit && name === "log") return gitLogRanges(words, k + 1);
     if (name === "git") {
       sawGit = true;
       continue;
     }
     if (SEARCH.test(name)) {
-      return patternRange(words, k + 1, name === "rg" ? "rg" : "grep");
+      return patternRanges(words, k + 1, name === "rg" ? "rg" : "grep");
     }
     if (isWrapper(name)) {
       wrap = WRAPPER[name];
@@ -378,18 +434,47 @@ function searchPatternRange(words) {
   return null;
 }
 
+// `git log --grep <motif>` : le motif est cherche dans les messages de commit,
+// il n'est pas lance (revue ai-01 du 31/12, #6033 : `git log --grep 'rm -rf
+// y'` etait refuse a tort).
+function gitLogRanges(words, from) {
+  for (let k = from; k < words.length; k += 1) {
+    const bare = bareWord(words[k]);
+    if (bare === "--") return null; // fin des options : plus d'option a lire
+    if (bare !== "--grep") continue;
+    const end = quotedEnd(words, k + 1);
+    return { patterns: [[k + 1, end]], values: [] };
+  }
+  return null;
+}
+
 // Le MOTIF d'une recherche : son premier operande (hors options et
 // redirections), ou les arguments de `-e` (le premier operande est alors un
-// fichier, pas un motif). Rend la LISTE des [debut, fin) des mots bruts
-// couverts — un `rm` la-dedans est du TEXTE cherche, pas une commande.
-function patternRange(words, from, tool) {
+// fichier, pas un motif). Rend `{ patterns, values }` : la LISTE des [debut,
+// fin) des mots bruts couverts par le MOTIF — un `rm` la-dedans est du TEXTE
+// cherche, pas une commande — et la liste des mots qui sont la VALEUR d'une
+// option (`grep -f rm f` : `rm` est le fichier de motifs, pas une commande).
+function patternRanges(words, from, tool) {
   const ranges = [];
+  const values = [];
   let k = from;
   let value = 0;
+  let optionValue = false;
   let sawE = false;
+  let sawFile = false;
   while (k < words.length) {
     const bare = bareWord(words[k]);
     if (value > 0) {
+      if (optionValue) {
+        // La valeur peut etre un texte entre guillemets : elle couvre
+        // plusieurs mots bruts.
+        const end = quotedEnd(words, k);
+        values.push([k, end]);
+        optionValue = false;
+        value -= 1;
+        k = end;
+        continue;
+      }
       value -= 1;
       k += 1;
       continue;
@@ -417,22 +502,26 @@ function patternRange(words, from, tool) {
         k = end;
         continue;
       }
-      // Option a valeur SEPAREE : sa valeur n'est pas le motif
-      // (`grep -A 3 'rm -rf'` : le `3` est le contexte, pas le motif).
-      if (short && short[2] === "" && searchOptionTakesValue(tool, short[1])) {
+      // Option a valeur SEPAREE : sa valeur n'est ni le motif ni une
+      // commande (`grep -A 3 'rm -rf'` : le `3` est le contexte ; `grep -f rm
+      // f` : `rm` est le fichier de motifs).
+      const opt = optionTakesSeparateValue(bare, tool);
+      if (opt) {
         value = 1;
-      } else if (long && searchLongOptionTakesValue(tool, long[1])) {
-        value = 1;
+        optionValue = true;
+        // `-f`/`--file` : le motif vient du fichier, les operandes sont des
+        // FICHIERS — le premier n'est donc pas un motif.
+        if (opt === "f" || opt === "file") sawFile = true;
       }
       k += 1;
       continue;
     }
-    // Sans `-e`, le motif est le premier operande ; avec, les operandes sont
-    // des fichiers.
-    if (!sawE) return [[k, quotedEnd(words, k)]];
-    return ranges;
+    // Sans `-e` ni `-f`, le motif est le premier operande ; avec, les
+    // operandes sont des fichiers.
+    if (!sawE && !sawFile) return { patterns: [[k, quotedEnd(words, k)]], values };
+    return { patterns: ranges, values };
   }
-  return ranges.length > 0 ? ranges : null;
+  return ranges.length > 0 || values.length > 0 ? { patterns: ranges, values } : null;
 }
 
 // Fin (index exclu) de l'argument ouvert au mot `start` : jusqu'a la fermeture
@@ -444,7 +533,7 @@ function quotedEnd(words, start) {
     const word = words[k];
     for (let i = 0; i < word.length; i += 1) {
       const c = word[i];
-      if (quote === "" && c === "$" && word[i + 1] === "'" && !ansiStart(word, i)) {
+      if (quote === "" && c === "$" && word[i + 1] === "'" && ansiStart(word, i)) {
         // Chaine ANSI-C : l'antislash echappe, le guillemet echappe ne ferme
         // pas la chaine (`$'a\''` est le mot `a'`).
         ansi = true;
@@ -532,7 +621,11 @@ function closingParen(text, open) {
     } else if (ansiStart(text, i)) {
       i = quoteEnd(text, i + 1);
     } else if (c === "'" || c === '"') {
-      while (i + 1 < text.length && text[i + 1] !== c) i += 1;
+      // Le guillemet FERMANT est consomme : relu comme un guillemet OUVRANT,
+      // il faisait de la fin du texte la fin de la chaine — une chaine dans
+      // un `$( … )` masquait alors tout ce qui suivait (revue ai-01 du
+      // 31/12, #6033).
+      i = quoteEnd(text, i);
     } else if (c === "(") {
       depth += 1;
     } else if (c === ")") {
