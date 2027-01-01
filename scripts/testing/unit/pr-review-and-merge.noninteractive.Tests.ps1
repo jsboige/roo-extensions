@@ -107,7 +107,7 @@ function global:gh {
             data = @{ repository = @{ pullRequest = @{
                 isDraft = $fx.facts.draft
                 closingIssuesReferences = @{ nodes = @($fx.facts.closing | ForEach-Object { [pscustomobject]@{ number = $_ } }) }
-                statusCheckRollup = @{ contexts = @{ nodes = $nodes } }
+                statusCheckRollup = @{ contexts = @{ pageInfo = @{ hasNextPage = [bool]$fx.facts.more }; nodes = $nodes } }
             } } }
         } | ConvertTo-Json -Depth 12 -Compress
         return
@@ -369,6 +369,14 @@ exit $LASTEXITCODE
 
     It 'refuse des faits de fusion illisibles (code 4)' {
         $r = Invoke-NIRun -Fixture (Get-NIFixture -FactsUnreadable $true) -ReviewFile (New-NIReviewFile)
+        $r.ExitCode | Should -Be 4
+        ($r.Log -match 'pr\|review') | Should -BeFalse
+    }
+
+    It 'refuse une liste de checks coupee a la premiere page (code 4)' {
+        $fx = Get-NIFixture
+        $fx.facts | Add-Member -NotePropertyName more -NotePropertyValue $true
+        $r = Invoke-NIRun -Fixture $fx -ReviewFile (New-NIReviewFile)
         $r.ExitCode | Should -Be 4
         ($r.Log -match 'pr\|review') | Should -BeFalse
     }

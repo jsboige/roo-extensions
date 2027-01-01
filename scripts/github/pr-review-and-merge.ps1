@@ -247,8 +247,8 @@ query($owner:String!,$name:String!,$number:Int!){
   repository(owner:$owner,name:$name){
     pullRequest(number:$number){
       isDraft
-      closingIssuesReferences(first:50){ nodes{ number } }
-      statusCheckRollup{ contexts(first:100){ nodes{
+      closingIssuesReferences(first:50){ pageInfo{ hasNextPage } nodes{ number } }
+      statusCheckRollup{ contexts(first:100){ pageInfo{ hasNextPage } nodes{
         ... on CheckRun { name status conclusion startedAt databaseId checkSuite { workflowRun { workflow { name } } } }
         ... on StatusContext { context state }
       } } }
@@ -301,6 +301,12 @@ function Get-PrMergeFacts {
     if ($payload -and $payload.data -and $payload.data.repository) { $pr = $payload.data.repository.pullRequest }
     if (-not $pr) {
         return [pscustomobject]@{ Ok = $false; Checks = @(); ClosingIssues = @(); IsDraft = $false; Error = "reponse GraphQL illisible" }
+    }
+
+    # Une page coupee n'est pas une lecture complete : ce qui suit peut etre rouge.
+    $cut = @($pr.statusCheckRollup.contexts.pageInfo, $pr.closingIssuesReferences.pageInfo | Where-Object { $_ -and $_.hasNextPage })
+    if ($cut.Count -gt 0) {
+        return [pscustomobject]@{ Ok = $false; Checks = @(); ClosingIssues = @(); IsDraft = $false; Error = "plus d'une page de checks ou d'issues fermees" }
     }
 
     $checks = @()
