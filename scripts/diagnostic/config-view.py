@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""config-view.py — publish a masked per-machine config snapshot (#3833, step 4 / #603 case 17).
+r"""config-view.py — publish a masked per-machine config snapshot (#3833, step 4 / #603 case 17).
 
 Each seat extracts, from the same local files the MachineConfigCollector reads
 (``~/.claude.json`` top-level mcpServers, ``~/.claude/settings.json`` env /
@@ -30,9 +30,11 @@ What is published (all non-secret by construction):
   paths, and a seat may wire anything. A file NAME is not a value. Basenames
   are lower-cased (the deployer folds case); a matcher outside the tool-name
   pattern alphabet, or an event that is not an identifier, is not copied.
-  A published name matches ``[\w.-]+`` — a token that ends in a script
-  extension but carries anything else (``--cle=VALEUR.js``) is an argument
-  with a value, not a script name: it is dropped, value and all.
+  A published name matches ``[\w.-]+`` — and so does EVERY segment of the
+  path that carries it: a token whose directory holds anything else
+  (``--cle=dossier/VALEUR.js``) is an argument with a value, not a script
+  name: it is dropped, value and all. The word that follows a long option
+  (``--cle VALEUR.js``) is that option's argument: dropped too.
   The key is ABSENT when ``settings.json`` could not be read: hooks not
   measured, never "no hook wired".
 
@@ -118,6 +120,24 @@ SCRIPT_TOKEN_PATTERN = re.compile(
 # a script name: publishing it would publish the value (review of #6038).
 SCRIPT_NAME_PATTERN = re.compile(r"[\w.-]+")
 
+# The SAME name check applies to EVERY segment of the path that carries the
+# script: the basename alone cannot see the directory that holds the value
+# (``--cle=dossier/VALEUR.js`` cuts to ``valeur.js``). A leading drive
+# (``C:``) is the only segment allowed to leave the plain-name alphabet.
+DRIVE_SEGMENT_PATTERN = re.compile(r"[A-Za-z]:")
+
+# Un segment qui REFERENCES une valeur n'en est pas une : le placeholder du
+# gabarit (``<<repo>>``) et une variable d'environnement (``$VAR``,
+# ``${VAR}``). Le nom publie reste le DERNIER segment, qui doit etre un nom
+# de fichier : une reference en debut de chemin ne publie rien.
+REFERENCE_SEGMENT_PATTERN = re.compile(
+    r"(?:<<[A-Za-z0-9_-]+>>|\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*)"
+)
+
+# A long option takes the next word as its argument: in ``--cle VALEUR.js``
+# the value is a file name too, and a file name is not a value to publish.
+LONG_OPTION_PATTERN = re.compile(r"--[A-Za-z][A-Za-z0-9-]*")
+
 # A hook EVENT is a plain identifier (PreToolUse, SessionStart...). Anything
 # else is not a hook event a settings file carries; it is dropped rather than
 # copied — an arbitrary key could carry a local path.
@@ -130,6 +150,60 @@ MATCHER_PATTERN = re.compile(r"[A-Za-z0-9_|.*^$: -]+")
 MATCHER_OTHER = "<other>"
 
 
+def _command_words(command):
+    """The words of a command: whitespace separates, quotes group."""
+    words = []
+    current = []
+    quote = None
+    for char in command:
+        if quote:
+            current.append(char)
+            if char == quote:
+                quote = None
+            continue
+        if char in "\"'":
+            quote = char
+            current.append(char)
+            continue
+        if char.isspace():
+            if current:
+                words.append("".join(current))
+                current = []
+            continue
+        current.append(char)
+    if current:
+        words.append("".join(current))
+    return words
+
+
+def _unquoted(word):
+    """The word without its surrounding quotes."""
+    if len(word) >= 2 and word[0] == word[-1] and word[0] in "\"'":
+        return word[1:-1]
+    return word
+
+
+def _plain_basename(token):
+    """The lower-cased file name of a script token, or ``None``.
+
+    EVERY segment of the token must be a plain name: the basename alone
+    cannot tell ``--cle=dossier/VALEUR.js`` (an argument with a value) from
+    ``scripts/hooks/guard-x.js`` (a script). A leading drive (``C:``) and a
+    REFERENCE segment (``<<repo>>``, ``$VAR``) are allowed — neither is a
+    value.
+    """
+    parts = token.replace("\\", "/").split("/")
+    for index, part in enumerate(parts):
+        if index == 0 and DRIVE_SEGMENT_PATTERN.fullmatch(part):
+            continue
+        if REFERENCE_SEGMENT_PATTERN.fullmatch(part):
+            continue
+        if not SCRIPT_NAME_PATTERN.fullmatch(part):
+            return None
+    basename = parts[-1].lower()
+    return basename or None
+
+
 def _script_basenames(command):
     """The basenames of the scripts a hook command runs. Never the command.
 
@@ -137,14 +211,18 @@ def _script_basenames(command):
     whatever a seat wired. Only the file names leave the seat, lower-cased
     (the deployer's own comparison folds case) — and only those that ARE file
     names: a token like ``--cle=VALEUR.js`` is an argument with a value, and
-    its value never leaves the seat.
+    its value never leaves the seat. The word that follows a long option is
+    that option's argument: it never leaves the seat either.
     """
     names = set()
-    for token in SCRIPT_TOKEN_PATTERN.findall(command):
-        basename = token.replace("\\", "/").split("/")[-1].lower()
-        if not SCRIPT_NAME_PATTERN.fullmatch(basename):
+    words = _command_words(command)
+    for index, word in enumerate(words):
+        if index and LONG_OPTION_PATTERN.fullmatch(_unquoted(words[index - 1])):
             continue
-        names.add(basename)
+        for token in SCRIPT_TOKEN_PATTERN.findall(word):
+            basename = _plain_basename(token)
+            if basename:
+                names.add(basename)
     return sorted(names)
 
 

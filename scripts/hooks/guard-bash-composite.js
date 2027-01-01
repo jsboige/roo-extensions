@@ -82,6 +82,36 @@
 //      suite etait relue comme une commande (`; rm -f y`). Le volet 1, lui,
 //      refuse encore cette forme des que la commande fait un `cd`.
 //
+// Revue ai-01 du 31/12 (sur #6047) : cinq trous (quatre de la garde, un de
+// config-view), neuf defauts caches de son code. Les trous — des formes qui
+// PASSAIENT et ne doivent pas :
+//   3. Un here-STRING (`<<<mot`) n'est pas un here-document : lu comme `<<`, il
+//      ouvrait un here-document et cachait la suite (`cat <<<EOF` puis
+//      `rm -rf y`). Le mot qui suit `<<<` est une chaine, pas un corps.
+//   4. Une commande APRES le marqueur de fin d'un here-document, dans une
+//      substitution, est lancee : le marqueur de fin reste dans le texte relu,
+//      sinon le corps avalait la suite (`git commit -m "$(cat <<'EOF' … EOF
+//      rm -rf y …)"`).
+//   5. La chaine ANSI-C (`$'…'`) est UNE donnee : l'antislash y echappe et le
+//      guillemet echappe ne la ferme pas (`$'a\''`). Elle est desormais connue
+//      partout ou une chaine est lue — sans quoi `grep $'a\'' f && rm -rf y`
+//      passait.
+//   6. La valeur d'une OPTION de recherche n'est pas le motif : `grep -A 3
+//      'rm -rf'`, `grep -m 1 'rm -rf'`, `rg -g '*.sh' 'rm -rf'`, `rg -t sh
+//      'rm -rf'`, `git grep -A 3 'rm -rf'` — la valeur est le contexte, le
+//      motif vient apres. Tables d'options verifiees sur les binaires du siege
+//      (GNU grep 3.0, ripgrep 14, git grep 2.51) ; seules les options a
+//      argument OBLIGATOIRE y sont.
+//   7. config-view.py : un nom publie doit etre un nom de fichier sur TOUS les
+//      segments de son chemin (`--cle=dossier/VALEUR.js` publiait `valeur.js`),
+//      et le mot qui suit une option longue en est l'argument (`--cle
+//      VALEUR.js`) : une valeur ne se publie pas. Le docstring du module
+//      portait `[\w.-]+` dans une chaine non brute : `SyntaxWarning` sur
+//      Python 3.12+.
+// Les neuf defauts injectes dans le code de #6047 que la suite ne voyait pas
+// sont chacun contre-epreuves par une ligne de test (191 assertions) ; la
+// preuve de mutation est dans la PR de ce correctif.
+//
 // Câblage (detail : docs/harness/reference/bash-composite-guard.md) :
 //   settings harness -> hooks.PreToolUse -> matcher "Bash"
 //   -> command : node <repo>/scripts/hooks/guard-bash-composite.js
@@ -121,6 +151,41 @@ const WRAPPER = {
   nohup: { value: "", lead: 0 },
 };
 const isWrapper = (name) => Object.prototype.hasOwnProperty.call(WRAPPER, name);
+
+// Le guillemet simple d'une chaine ANSI-C (`$'…'`) : le `$` qui le precede
+// n'est pas echappe. dedans, l'antislash echappe le caractere suivant.
+function isAnsiStart(text, i) {
+  return (
+    text[i] === "'" &&
+    i > 0 &&
+    text[i - 1] === "$" &&
+    !(i > 1 && text[i - 2] === "\\")
+  );
+}
+
+// Le `$` d'une chaine ANSI-C (`$'…'`) : il n'est pas echappe.
+function ansiStart(text, i) {
+  return (
+    text[i] === "$" &&
+    text[i + 1] === "'" &&
+    !(i > 0 && text[i - 1] === "\\")
+  );
+}
+
+// Index du guillemet fermant la region qui commence au guillemet `i` (la
+// fin du texte si elle n'est pas fermee). Un guillemet double et le guillemet
+// simple d'une chaine ANSI-C resolvent l'antislash ; un guillemet simple
+// ordinaire ne resout rien.
+function quoteEnd(text, i) {
+  const c = text[i];
+  const ansi = c === "'" && isAnsiStart(text, i);
+  let j = i + 1;
+  while (j < text.length && text[j] !== c) {
+    if (text[j] === "\\" && (ansi || c === '"') && j + 1 < text.length) j += 1;
+    j += 1;
+  }
+  return j;
+}
 
 function hasCdOut(command) {
   const re = /(?:^|[\s;&|(])cd\s+([^\s;&|)\\]+)/g;
@@ -181,11 +246,11 @@ function namesTarget(words) {
 // pas une commande — voir `searchPatternRange`.
 function rmWordInStage(stage) {
   const words = stage.trim().split(/\s+/);
-  const pattern = searchPatternRange(words);
+  const patterns = searchPatternRange(words);
   let sawGit = false;
   for (let k = 0; k < words.length; k += 1) {
     const raw = words[k];
-    if (pattern && k >= pattern[0] && k < pattern[1]) continue;
+    if (patterns && patterns.some((range) => k >= range[0] && k < range[1])) continue;
     if (sawGit && raw === "rm") continue;
     const bare = bareWord(raw);
     if (bare === "git") sawGit = true;
@@ -220,6 +285,41 @@ const GIT_VALUE_OPTS = new Set([
   "git-dir",
   "work-tree",
 ]);
+
+// Options d'une RECHERCHE dont la valeur est un mot SEPARE (`grep -A 3`,
+// `rg -t sh`) : cette valeur n'est pas le MOTIF. Les listes sont celles des
+// pages de manuel des outils (GNU grep 3.0, ripgrep 14, git grep) — verifiees
+// sur les binaires de ce siege. Seules les options a argument OBLIGATOIRE y
+// sont : une option a argument facultatif (`--open-files-in-pager[=pager]`,
+// `--color[=when]`) peut se passer de valeur, et le mot qui suit serait alors
+// le motif (revue ai-01 du 31/12, #6033).
+const SEARCH_VALUE_OPTS = {
+  grep: {
+    short: "ABCdfm",
+    long: "after-context before-context binary-files context devices directories file max-count",
+  },
+  rg: {
+    short: "ABCEfgjmMrtT",
+    long: "after-context before-context context encoding file glob iglob ignore-file max-columns max-count max-filesize path-separator pre-glob replace sort sortr threads type type-add type-clear",
+  },
+  "git grep": {
+    short: "ABCfm",
+    long: "after-context before-context context file max-count max-depth threads",
+  },
+};
+
+// L'option courte `letter` de la recherche `tool` prend-elle une valeur
+// separee ?
+function searchOptionTakesValue(tool, letter) {
+  const table = SEARCH_VALUE_OPTS[tool];
+  return table !== undefined && table.short.includes(letter);
+}
+
+// L'option longue `name` de la recherche `tool` prend-elle une valeur separee ?
+function searchLongOptionTakesValue(tool, name) {
+  const table = SEARCH_VALUE_OPTS[tool];
+  return table !== undefined && table.long.split(" ").includes(name);
+}
 
 // [debut, fin) des mots bruts que couvre le MOTIF de la recherche de l'etape,
 // ou null (l'etape ne lance pas de recherche, ou son motif n'est pas lisible).
@@ -260,12 +360,14 @@ function searchPatternRange(words) {
     const name = commandName(bare);
     if (name === "") continue;
     if (KEYWORD.test(name)) continue;
-    if (sawGit && name === "grep") return patternRange(words, k + 1);
+    if (sawGit && name === "grep") return patternRange(words, k + 1, "git grep");
     if (name === "git") {
       sawGit = true;
       continue;
     }
-    if (SEARCH.test(name)) return patternRange(words, k + 1);
+    if (SEARCH.test(name)) {
+      return patternRange(words, k + 1, name === "rg" ? "rg" : "grep");
+    }
     if (isWrapper(name)) {
       wrap = WRAPPER[name];
       lead = wrap.lead;
@@ -277,10 +379,14 @@ function searchPatternRange(words) {
 }
 
 // Le MOTIF d'une recherche : son premier operande (hors options et
-// redirections), ou l'argument de `-e`. Rend [debut, fin) en mots bruts.
-function patternRange(words, from) {
+// redirections), ou les arguments de `-e` (le premier operande est alors un
+// fichier, pas un motif). Rend la LISTE des [debut, fin) des mots bruts
+// couverts — un `rm` la-dedans est du TEXTE cherche, pas une commande.
+function patternRange(words, from, tool) {
+  const ranges = [];
   let k = from;
   let value = 0;
+  let sawE = false;
   while (k < words.length) {
     const bare = bareWord(words[k]);
     if (value > 0) {
@@ -300,25 +406,63 @@ function patternRange(words, from) {
     if (bare.startsWith("-")) {
       // `-e MOTIF` : le motif est l'argument de l'option.
       const short = /^-([A-Za-z])(.*)$/.exec(bare);
-      if (short && short[1] === "e" && short[2] === "") {
-        return [k + 1, quotedEnd(words, k + 1)];
+      const long = /^--([A-Za-z][A-Za-z-]*)$/.exec(bare);
+      if ((short && short[1] === "e" && short[2] === "") || (long && long[1] === "regexp")) {
+        // `-e MOTIF` : le motif est l'argument de l'option. On saute aussi
+        // l'argument : sans cela, la boucle s'arreterait dessus et le motif
+        // d'un `-e` SUIVANT (`grep -e 'a' -e 'x rm'`) ne serait pas lu.
+        sawE = true;
+        const end = quotedEnd(words, k + 1);
+        ranges.push([k + 1, end]);
+        k = end;
+        continue;
+      }
+      // Option a valeur SEPAREE : sa valeur n'est pas le motif
+      // (`grep -A 3 'rm -rf'` : le `3` est le contexte, pas le motif).
+      if (short && short[2] === "" && searchOptionTakesValue(tool, short[1])) {
+        value = 1;
+      } else if (long && searchLongOptionTakesValue(tool, long[1])) {
+        value = 1;
       }
       k += 1;
       continue;
     }
-    return [k, quotedEnd(words, k)];
+    // Sans `-e`, le motif est le premier operande ; avec, les operandes sont
+    // des fichiers.
+    if (!sawE) return [[k, quotedEnd(words, k)]];
+    return ranges;
   }
-  return null;
+  return ranges.length > 0 ? ranges : null;
 }
 
 // Fin (index exclu) de l'argument ouvert au mot `start` : jusqu'a la fermeture
 // de son guillemet, s'il en ouvre un.
 function quotedEnd(words, start) {
   let quote = "";
+  let ansi = false;
   for (let k = start; k < words.length; k += 1) {
     const word = words[k];
     for (let i = 0; i < word.length; i += 1) {
       const c = word[i];
+      if (quote === "" && c === "$" && word[i + 1] === "'" && !ansiStart(word, i)) {
+        // Chaine ANSI-C : l'antislash echappe, le guillemet echappe ne ferme
+        // pas la chaine (`$'a\''` est le mot `a'`).
+        ansi = true;
+        quote = "'";
+        i += 1;
+        continue;
+      }
+      if (ansi) {
+        if (c === "\\" && i + 1 < word.length) {
+          i += 1;
+          continue;
+        }
+        if (c === "'") {
+          quote = "";
+          ansi = false;
+        }
+        continue;
+      }
       if (c === "\\" && quote !== "'") {
         const next = word[i + 1];
         if (next === undefined) break;
@@ -350,6 +494,12 @@ function wordsOf(text) {
     if (quote === "'") {
       if (c === "'") quote = "";
       else cur += c;
+    } else if (quote === "" && c === "$" && text[i + 1] === "'") {
+      // Chaine ANSI-C : UN mot, le contenu est une donnee. L'antislash y
+      // echappe — le guillemet echappe ne ferme pas la chaine.
+      const j = quoteEnd(text, i + 1);
+      cur += text.slice(i + 2, Math.max(i + 2, j));
+      i = j;
     } else if (c === "\\" && i + 1 < text.length) {
       if (text[i + 1] === "\n") i += 1;
       else if (quote === '"' && !/[$`"\\]/.test(text[i + 1])) cur += c + text[i + 1];
@@ -379,6 +529,8 @@ function closingParen(text, open) {
     const c = text[i];
     if (c === "\\") {
       i += 1;
+    } else if (ansiStart(text, i)) {
+      i = quoteEnd(text, i + 1);
     } else if (c === "'" || c === '"') {
       while (i + 1 < text.length && text[i + 1] !== c) i += 1;
     } else if (c === "(") {
@@ -420,6 +572,10 @@ function splitSubstitutions(text) {
       quote = "";
     } else if (quote === "" && (c === "'" || c === '"')) {
       quote = c;
+    } else if (quote === "" && ansiStart(text, i)) {
+      // Chaine ANSI-C : elle n'est pas du texte de shell — pas de
+      // substitution dedans.
+      i = quoteEnd(text, i + 1);
     } else if (c === "`") {
       const end = text.indexOf("`", i + 1);
       const stop = end === -1 ? text.length : end;
@@ -510,11 +666,14 @@ function shellText(command) {
   let pending = [];
   for (const line of command.split("\n")) {
     if (pending.length > 0) {
-      out.push("");
       const { delimiter, dash } = pending[0];
-      if (line === delimiter || (dash && line.replace(/^\t+/, "") === delimiter)) {
-        pending.shift();
-      }
+      const isEnd = line === delimiter || (dash && line.replace(/^\t+/, "") === delimiter);
+      // Le CORPS d'un here-document est du texte, pas une commande ; son
+      // MARQUEUR DE FIN reste dans le texte : relu, le here-document se
+      // ferme la ou il doit se fermer — sinon la suite (`rm -rf y`) passe
+      // pour du corps (revue ai-01 du 31/12, #6033).
+      out.push(isEnd ? line : "");
+      if (isEnd) pending.shift();
       continue;
     }
     const scanned = scanLine(line.replace(/\r$/, ""));
@@ -562,11 +721,7 @@ function scanLine(line) {
       text += line.slice(i, end);
       i = end;
     } else if (c === "'" || c === '"') {
-      let j = i + 1;
-      while (j < line.length && line[j] !== c) {
-        if (line[j] === "\\" && c === '"' && j + 1 < line.length) j += 1;
-        j += 1;
-      }
+      const j = quoteEnd(line, i);
       text += line.slice(i, Math.min(j + 1, line.length));
       // #6033 (revue du 31/12) : un here-document ouvert DANS une substitution
       // portee par un guillemet non ferme (`git commit -m "$(cat <<'EOF'`) est un
@@ -583,6 +738,12 @@ function scanLine(line) {
       i += 2;
     } else if (c === "#" && (i === 0 || /[\s;&|()<>]/.test(line[i - 1]))) {
       break;
+    } else if (c === "<" && line[i + 1] === "<" && line[i + 2] === "<") {
+      // Here-STRING (`<<<mot`) : le mot qui suit est une chaine, pas un corps
+      // de commande. Lu comme `<<`, il ouvrait un here-document et cachait la
+      // suite — `cat <<<EOF` + `rm -rf y` passait (revue ai-01 du 31/12, #6033).
+      text += "<<<";
+      i += 3;
     } else if (c === "<" && line[i + 1] === "<" && !/[<=]/.test(line[i + 2] || "")) {
       let j = i + 2;
       const dash = line[j] === "-";
@@ -626,6 +787,16 @@ function isCompound(text) {
   return tokenize(text).some((item) => item.pipe === true || item.pipe === false);
 }
 
+// Une commande composee, ou une commande simple dont le CORPS d'une
+// substitution en est une : `git commit -m "$(cat <<'EOF' … EOF … rm -rf y
+// …)"` — le `rm` y est lance, dans la sous-commande (revue ai-01 du 31/12,
+// #6033). Le corps d'une substitution est un shell : ses separateurs sont des
+// separateurs.
+function isCompoundCommand(text) {
+  if (isCompound(text)) return true;
+  return splitSubstitutions(text).bodies.some((body) => isCompoundCommand(body));
+}
+
 // Decoupe la commande en segments et separateurs. `||`, `&&`, `;` et le saut de
 // ligne separent ; `|` et `|&` sont des tubes. Ce qui est entre guillemets est
 // recopie tel quel : une string n'est pas une commande.
@@ -640,18 +811,13 @@ function tokenize(command) {
   for (let i = 0; i < command.length; i += 1) {
     const c = command[i];
     if (c === "'" || c === '"') {
-      cur += c;
-      i += 1;
-      while (i < command.length) {
-        cur += command[i];
-        if (command[i] === "\\" && c === '"' && i + 1 < command.length) {
-          i += 1;
-          cur += command[i];
-        } else if (command[i] === c) {
-          break;
-        }
-        i += 1;
-      }
+      // Une chaine (`'…'`, `"…"`, `$'…'`) est une DONNEE : un separateur
+      // dedans n'en est pas un. La chaine ANSI-C (`$'…'`) resout l'antislash
+      // — sans quoi `grep $'a\'' f && rm -rf y` masquait le `rm` derriere un
+      // guillemet que bash ne fermes pas la (revue ai-01 du 31/12, #6033).
+      const j = quoteEnd(command, i);
+      cur += command.slice(i, Math.min(j + 1, command.length));
+      i = j;
     } else if (c === "\\" && i + 1 < command.length) {
       cur += c + command[i + 1];
       i += 1;
@@ -776,7 +942,7 @@ process.stdin.on("end", () => {
     // Volet 3 : le texte nettoye (sans commentaires ni corps de here-document)
     // dit si un `rm <chemin>` est lance en position de commande.
     const text = shellText(command);
-    if (isCompound(text) && stagesOf(text).some(rmInCommandPosition)) {
+    if (isCompoundCommand(text) && stagesOf(text).some(rmInCommandPosition)) {
       process.stderr.write(rmReason());
       process.exit(2);
     }

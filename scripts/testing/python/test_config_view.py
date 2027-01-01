@@ -17,6 +17,7 @@ import json
 import os
 import tempfile
 import unittest
+import warnings
 from contextlib import redirect_stdout, redirect_stderr
 
 _SCRIPT = os.path.join(
@@ -269,6 +270,93 @@ class HooksPublicationTest(unittest.TestCase):
         )
         self.assertNotIn("VALEUR", json.dumps(hooks))
         self.assertNotIn("reporter", json.dumps(hooks))
+
+    def test_a_value_behind_a_directory_is_not_a_name(self):
+        """Revue de #6047 : le token était coupé au ``/`` AVANT le contrôle
+        du nom — ``--cle=dossier/VALEUR.js`` publiait ``valeur.js``, la valeur
+        avec. Chaque segment du chemin doit être un nom plat."""
+        with open(self.settings, "w", encoding="utf-8") as handle:
+            json.dump({"hooks": {"PreToolUse": [{"hooks": [
+                {"type": "command",
+                 "command": 'node "D:/repo/scripts/hooks/guard-bash-composite.js" '
+                            '--cle=dossier/VALEUR.js'}
+            ]}]}}, handle)
+        hooks = self._hooks()
+        self.assertEqual(
+            hooks,
+            [{"event": "PreToolUse", "matcher": "",
+              "scripts": ["guard-bash-composite.js"]}],
+        )
+        self.assertNotIn("VALEUR", json.dumps(hooks))
+
+    def test_the_argument_of_a_long_option_is_not_a_name(self):
+        """``--cle VALEUR.js`` : le mot qui suit une option longue est son
+        argument — un nom de fichier qui est une valeur ne quitte pas le siège."""
+        with open(self.settings, "w", encoding="utf-8") as handle:
+            json.dump({"hooks": {"PreToolUse": [{"hooks": [
+                {"type": "command",
+                 "command": 'node "D:/repo/scripts/hooks/guard-bash-composite.js" '
+                            '--cle VALEUR.js'}
+            ]}]}}, handle)
+        hooks = self._hooks()
+        self.assertEqual(
+            hooks,
+            [{"event": "PreToolUse", "matcher": "",
+              "scripts": ["guard-bash-composite.js"]}],
+        )
+        self.assertNotIn("VALEUR", json.dumps(hooks))
+
+    def test_the_value_of_a_short_option_is_still_published(self):
+        """Seule l'option LONGUE prend le mot suivant : ``-File x.ps1`` est la
+        forme réelle d'un hook PowerShell — son script doit rester publié."""
+        with open(self.settings, "w", encoding="utf-8") as handle:
+            json.dump({"hooks": {"PreToolUse": [{"hooks": [
+                {"type": "command",
+                 "command": 'pwsh -ExecutionPolicy Bypass -NoProfile '
+                            '-File D:/repo/scripts/claude/roosync-statusline.ps1'}
+            ]}]}}, handle)
+        self.assertEqual(
+            self._hooks(),
+            [{"event": "PreToolUse", "matcher": "",
+              "scripts": ["roosync-statusline.ps1"]}],
+        )
+
+    def test_the_module_compiles_without_a_syntax_warning(self):
+        """Le docstring portait ``[\\w.-]+`` dans une chaîne NON brute :
+        Python 3.12+ avertit (SyntaxWarning) au chargement."""
+        with open(_SCRIPT, "r", encoding="utf-8") as handle:
+            source = handle.read()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            compile(source, _SCRIPT, "exec")
+        syntax_warnings = [item for item in caught
+                           if issubclass(item.category, SyntaxWarning)]
+        self.assertEqual(
+            syntax_warnings, [],
+            "SyntaxWarning: " + "; ".join(str(item.message)
+                                          for item in syntax_warnings),
+        )
+
+    def test_a_reference_segment_is_not_a_value(self):
+        """Un segment qui REFERENCES n'est pas une valeur : le placeholder du
+        gabarit (``<<repo>>``) et une variable (``$CLAUDE_PLUGIN_ROOT``) doivent
+        laisser le nom du script publie — sinon la flotte lit un hook manquant
+        qui est cable."""
+        for command in (
+            'node "<<repo>>/scripts/hooks/guard-bash-composite.js"',
+            'node "$CLAUDE_PLUGIN_ROOT/scripts/hooks/guard-bash-composite.js"',
+            'node "${PLUGIN_ROOT}/scripts/hooks/guard-bash-composite.js"',
+        ):
+            with open(self.settings, "w", encoding="utf-8") as handle:
+                json.dump({"hooks": {"PreToolUse": [{"hooks": [
+                    {"type": "command", "command": command}
+                ]}]}}, handle)
+            self.assertEqual(
+                self._hooks(),
+                [{"event": "PreToolUse", "matcher": "",
+                  "scripts": ["guard-bash-composite.js"]}],
+                command,
+            )
 
     def test_a_lone_object_is_one_entry_not_a_malformed_section(self):
         """The deployer wraps both hook levels in @(...): a single object is

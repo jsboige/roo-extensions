@@ -187,6 +187,60 @@ po-2024, la garde de #6037 et la garde modifiée lancées sur les mêmes command
 d'avant restent vertes ; 9 des 10 formes passantes étaient refusées (exit 2) et passent (exit 0) ; la
 dixième — l'opérande `rm` d'une recherche `git` — passait déjà.
 
+## Revue du 31/12 sur #6047 — cinq trous, neuf défauts cachés (#6033)
+
+**Origine** : la revue d'ai-01 sur #6047 (APPROVED, 31/12) a rejoué la garde sur ses 1 315 386
+commandes distinctes et a trouvé cinq formes qui **passe** alors qu'elles ne doivent pas, puis a
+injecté quinze défauts dans le code de #6047 : cinq vus, **neuf passés inaperçus** (« une ligne de
+test par défaut suffirait »). Les cinq trous et les neuf défauts sont repris ici ; chaque défaut a
+désormais sa contre-épreuve.
+
+### Les cinq trous
+
+| # | Forme | Ce qui se passait | Correction |
+| --- | --- | --- | --- |
+| 1 | `cat <<<EOF` puis `rm -rf y` | le here-string (`<<<mot`) lu comme `<<` ouvrait un here-document : la suite était du corps | le here-string est une **chaîne** : le mot qui suit `<<<` n'est pas un corps |
+| 1b | `echo "$(cat <<<EOF` … `)"; rm -rf y` | idem, dans une substitution | idem |
+| 2 | `git commit -m "$(cat <<'EOF' … EOF` puis `rm -rf y` | le **marqueur de fin** d'un here-document avalait la commande qui le suit | le marqueur de fin reste dans le texte relu : le here-document se ferme où il doit se fermer |
+| 3 | `grep $'a\'' f && rm -rf y` | la chaîne ANSI-C (`$'…'`) n'était pas connue : le guillemet échappé ne la ferme pas, le `rm` passait | `$'…'` est une donnée, connue partout où une chaîne est lue |
+| 4 | `grep -A 3 'rm -rf'`, `rg -g '*.sh' 'rm -rf'`, `git grep -A 3 'rm -rf'` | la **valeur d'une option** était prise pour le motif | tables d'options par outil (GNU grep 3.0, ripgrep 14, git 2.51 — vérifiées sur les binaires du siège) ; seules les options à argument **obligatoire** y sont |
+| 5 | `config-view.py --cle=dossier/VALEUR.js` | le token était coupé au `/` **avant** le contrôle du nom : `valeur.js` était publié | chaque **segment** du chemin doit être un nom plat ; le mot qui suit une option longue en est l'argument (`--cle VALEUR.js`) |
+
+Le trou 5 porte aussi sur le docstring du module : `[\w.-]+` y était écrit dans une chaîne **non
+brute** — `SyntaxWarning` sur Python 3.12 et suivants. La suite le vérifie (compilation sous
+`warnings.simplefilter("always")`).
+
+### Les neuf défauts et leur contre-épreuve
+
+Chaque défaut est réinjecté dans une **copie** de la garde ; la suite est relancée sur cette copie et
+doit rougir sur la ligne qui le contre-épreuve (preuve reproductible : `scripts/hooks/tests/` + le
+tableau de mutation joint à la PR).
+
+| Défaut injecté | Ligne qui rougit |
+| --- | --- |
+| `fgrep` retiré de la table des recherches | *motif de fgrep* |
+| option `git -c` retirée des options à valeur | *motif de git -c grep* |
+| option `git --git-dir` retirée | *motif de git --git-dir grep* |
+| motif coupé à un mot | *motif de grep sur plusieurs mots* |
+| option `-e` illisible | *motif de grep -e sur plusieurs mots* |
+| toute sous-commande `git` prise pour une recherche | *une sous-commande git n'est pas une recherche (opérande nu)* |
+| un `$(` échappé compté comme ouvert | *un `$(` échappé n'ouvre pas de substitution* |
+| un `$(` **fermé** compté comme ouvert | *un `$(` fermé n'ouvre pas de substitution (guillemet ouvert)* |
+| échappements ignorés dans `quotedEnd` | *motif de grep avec un échappement* |
+
+Huit défauts sur neuf ne rougissent qu'une ligne ; le quatrième (motif coupé à un mot) en rougit
+deux — les deux cas reposent sur la même lecture (le motif occupe plusieurs mots).
+
+**Assertions** : 191 (160 + 31 — 12 formes refusées, 19 formes passantes : les contre-épreuves
+de la revue du 31/12). Mesuré sur po-2024 : la suite d'avant reste verte, les 31 formes nouvelles
+ont le verdict attendu.
+
+### Une limite assumée
+
+Le cas « un `$(` fermé compté comme ouvert » est contre-épréuvé par une forme où le `rm` est, dans
+le shell réel, du **corps** de here-document : la garde refuse large (le `rm` est un mot du texte
+brut), le mutant passe. C'est le sens voulu : la garde refuse, elle ne devine pas le shell.
+
 ## Câblage
 
 ```text
