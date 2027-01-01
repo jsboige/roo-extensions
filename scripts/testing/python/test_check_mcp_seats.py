@@ -44,7 +44,7 @@ class SeatContract(unittest.TestCase):
         self.user_config = self.root / "claude.json"
 
     def install(self, workspace_servers=None, user_config=None,
-                user_config_raw=None, handshake=None):
+                user_config_raw=None, handshake=None, denied=None):
         """Fixtures sur disque + injection des deux frontieres (config, spawn)."""
         if workspace_servers is not None:
             (self.ws / ".mcp.json").write_text(
@@ -60,6 +60,15 @@ class SeatContract(unittest.TestCase):
             original_hs = cms._load_handshake
             cms._load_handshake = lambda: handshake
             self.addCleanup(setattr, cms, "_load_handshake", original_hs)
+        if denied is not None:
+            # La coupe sur intention (#6089) se lit dans les fichiers settings
+            # du siege : le home du test et le scope local du projet.
+            (self.ws / ".claude").mkdir(parents=True, exist_ok=True)
+            (self.ws / ".claude" / "settings.local.json").write_text(
+                json.dumps({"deniedMcpServers": denied}), encoding="utf-8")
+            original_home = cms.user_home
+            cms.user_home = lambda: self.root
+            self.addCleanup(setattr, cms, "user_home", original_home)
 
     def run_main(self, *extra):
         return cms.main(["--workspace", str(self.ws), *extra])
@@ -279,6 +288,66 @@ class SeatContract(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(report["disabled"], ["off-one"])
         self.assertEqual(report["ambiguous_disables"], [])
+
+    # --- la coupe sur intention : `deniedMcpServers` (#6089) ---------------
+
+    def test_a_denied_server_is_a_deliberate_cut_not_a_failure(self):
+        # Un serveur coupe par une lane n'est pas un serveur casse : la sonde
+        # le dit, nomme le fichier, et sort 0 (aucune absence MESUREE).
+        self.install(
+            workspace_servers={"off-one": {"command": "node", "args": []}},
+            user_config={},
+            handshake=lambda entry, timeout: (True, "18 outil(s)"),
+            denied=[{"serverName": "off-one"}],
+        )
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = self.run_main("--json")
+        report = json.loads(out.getvalue())
+        self.assertEqual(code, 0)
+        self.assertEqual(report["dead"], [])
+        record = report["records"][0]
+        self.assertEqual(record["verdict"], "DENIED")
+        self.assertTrue(record["denied_by"][0].endswith("settings.local.json"))
+        self.assertEqual(report["denied"], ["off-one"])
+
+    def test_a_denied_server_is_never_spawned(self):
+        # Le geste que la coupe evite (~1 Go de processus MCP par session) :
+        # lancer le serveur pour « verifier » qu'il ne repond pas serait
+        # exactement le contournement que la lane a refuse.
+        spawned = []
+
+        def handshake(entry, timeout):
+            spawned.append(entry)
+            return True, "18 outil(s)"
+
+        self.install(
+            workspace_servers={"off-one": {"command": "node", "args": []}},
+            user_config={},
+            handshake=handshake,
+            denied=[{"serverName": "off-one"}],
+        )
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = self.run_main()
+        self.assertEqual(code, 0)
+        self.assertEqual(spawned, [])
+
+    def test_a_denied_entry_of_another_form_is_reported_not_ignored(self):
+        # `serverCommand` / `serverUrl` ne nomment pas un serveur : l'entree
+        # est rapportee, jamais ignoreee en silence.
+        self.install(
+            workspace_servers={"off-one": {"command": "node", "args": []}},
+            user_config={},
+            handshake=lambda entry, timeout: (True, "18 outil(s)"),
+            denied=[{"serverCommand": ["node", "srv.js"]}],
+        )
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = self.run_main("--json")
+        report = json.loads(out.getvalue())
+        self.assertEqual(code, 0)
+        self.assertEqual(report["denied_unreadable"][0]["form"], "serverCommand")
+        self.assertNotIn("denied", report)
 
 
 if __name__ == "__main__":
