@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Couverture du chemin NON INTERACTIF de pr-review-and-merge.ps1 (#6071).
 
