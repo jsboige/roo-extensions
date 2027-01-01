@@ -1091,7 +1091,7 @@ jobs:
       # as a powershell.exe 5.1 child with a stubbed `gh`, exactly like the
       # dry-run suite above; the whole Describe is skipped when the host is not
       # Windows ($env:OS -ne 'Windows_NT'), so unit-pester's ubuntu runner never
-      # executes an assertion of it. Without this step its 19 Its would be
+      # executes an assertion of it. Without this step its tests would be
       # skipped in EVERY job and the pester-census would name them.
       - name: Run pr-review-and-merge non-interactive suite (#6071)
         shell: pwsh

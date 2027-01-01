@@ -53,6 +53,7 @@ param(
     [string]$HeadSha = '',
     [string]$BodyFile = '',
     [string]$Subject = '',
+    [string]$Repo = '',
     [switch]$DryRun,
     [switch]$AllowLabel,
     [switch]$AllowCloses,
@@ -181,6 +182,7 @@ if ($ReviewFile) { $guardArgs['ReviewFile'] = $ReviewFile }
 if ($HeadSha) { $guardArgs['HeadSha'] = $HeadSha }
 if ($BodyFile) { $guardArgs['BodyFile'] = $BodyFile }
 if ($Subject) { $guardArgs['Subject'] = $Subject }
+if ($Repo) { $guardArgs['Repo'] = $Repo }
 if ($DryRun) { $guardArgs['DryRun'] = $true }
 if ($AllowLabel) { $guardArgs['AllowRestrictedLabel'] = $true }
 if ($AllowCloses) { $guardArgs['AllowClosesIssue'] = $true }
@@ -207,6 +209,19 @@ exit $LASTEXITCODE
                 $id++
             }
             return $out
+        }
+
+        function Get-NISubChecks {
+            # Les jobs de la CI du sous-depot (mesures sur ms#2611), verts ou sautes.
+            $id = 100
+            foreach ($n in @('changes', 'test (jupyter-mcp-server)', 'test (jinavigator-server)', 'roo-state-manager',
+                    'roo-state-manager-windows', 'lint (jupyter-mcp-server)', 'lint (jinavigator-server)', 'docs', 'test-sk-agent')) {
+                $id++
+                [pscustomobject]@{
+                    name = $n; status = 'COMPLETED'; conclusion = $(if ($n -match '^(test|lint)') { 'SKIPPED' } else { 'SUCCESS' })
+                    started_at = '2027-01-01T10:00:00Z'; id = $id; workflow = 'CI'
+                }
+            }
         }
 
         function Get-NIFixture {
@@ -259,6 +274,7 @@ exit $LASTEXITCODE
                 [string]$HeadSha = '',
                 [string]$BodyFile = '',
                 [string]$Subject = '',
+                [string]$Repo = '',
                 [switch]$DryRun,
                 [switch]$AllowLabel,
                 [switch]$AllowCloses,
@@ -289,6 +305,7 @@ exit $LASTEXITCODE
             if ($HeadSha) { $driverArgs += @('-HeadSha', ('"' + $HeadSha + '"')) }
             if ($BodyFile) { $driverArgs += @('-BodyFile', ('"' + $BodyFile + '"')) }
             if ($Subject) { $driverArgs += @('-Subject', ('"' + $Subject + '"')) }
+            if ($Repo) { $driverArgs += @('-Repo', $Repo) }
             if ($DryRun) { $driverArgs += '-DryRun' }
             if ($AllowLabel) { $driverArgs += '-AllowLabel' }
             if ($AllowCloses) { $driverArgs += '-AllowCloses' }
@@ -468,6 +485,42 @@ exit $LASTEXITCODE
         )
         $r = Invoke-NIRun -Fixture (Get-NIFixture -Checks $twoWorkflows) -ReviewFile (New-NIReviewFile)
         $r.ExitCode | Should -Be 4
+        ($r.Log -match 'pr\|merge') | Should -BeFalse
+    }
+
+    It 'refuse un check rouge que ni le profil ni la liste des gates ne nomme (code 4)' {
+        $extra = @(Get-NIChecks) + @([pscustomobject]@{ name = 'sync'; status = 'COMPLETED'; conclusion = 'FAILURE'; started_at = '2027-01-01T11:00:00Z'; id = 920; workflow = 'Sync' })
+        $r = Invoke-NIRun -Fixture (Get-NIFixture -Checks $extra) -ReviewFile (New-NIReviewFile)
+        $r.ExitCode | Should -Be 4
+        ($r.Log -match 'pr\|review') | Should -BeFalse
+    }
+
+    It 'lit build-and-test annule puis vert sur son dernier run' {
+        $rerun = @([pscustomobject]@{ name = 'build-and-test'; status = 'COMPLETED'; conclusion = 'CANCELLED'; started_at = '2027-01-01T09:00:00Z'; id = 0; workflow = 'CI' }) + @(Get-NIChecks)
+        $r = Invoke-NIRun -Fixture (Get-NIFixture -Checks $rerun) -ReviewFile (New-NIReviewFile)
+        $r.ExitCode | Should -Be 0
+    }
+
+    It 'sous-depot : vert = 0, roo-state-manager-windows rouge = 4, un job relance = 0' {
+        $sub = 'jsboige/jsboige-mcp-servers'
+        $r = Invoke-NIRun -Fixture (Get-NIFixture -Checks (Get-NISubChecks)) -ReviewFile (New-NIReviewFile) -Repo $sub
+        $r.ExitCode | Should -Be 0
+        ($r.Log -match "pr\|merge\|999\|--repo\|$sub") | Should -BeTrue
+
+        $red = @(Get-NISubChecks)
+        ($red | Where-Object { $_.name -eq 'roo-state-manager-windows' }).conclusion = 'FAILURE'
+        $r2 = Invoke-NIRun -Fixture (Get-NIFixture -Checks $red) -ReviewFile (New-NIReviewFile) -Repo $sub
+        $r2.ExitCode | Should -Be 4
+        ($r2.Log -match 'pr\|review') | Should -BeFalse
+
+        $rerun = @([pscustomobject]@{ name = 'roo-state-manager'; status = 'COMPLETED'; conclusion = 'CANCELLED'; started_at = '2027-01-01T09:00:00Z'; id = 1; workflow = 'CI' }) + @(Get-NISubChecks)
+        $r3 = Invoke-NIRun -Fixture (Get-NIFixture -Checks $rerun) -ReviewFile (New-NIReviewFile) -Repo $sub
+        $r3.ExitCode | Should -Be 0
+    }
+
+    It 'refuse une decision de revue illisible (code 5), meme si une ancienne revue REST approuve' {
+        $r = Invoke-NIRun -Fixture (Get-NIFixture -ReviewDecisionUnreadable $true) -ReviewFile (New-NIReviewFile)
+        $r.ExitCode | Should -Be 5
         ($r.Log -match 'pr\|merge') | Should -BeFalse
     }
 

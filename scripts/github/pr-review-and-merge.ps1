@@ -46,7 +46,8 @@
 # Codes de refus du chemin non interactif (ordre de reference : commentaire 1 de #6071) :
 #   2 = usage ou fichier manquant (revue, corps, message du dernier commit, trailer Lane)
 #   3 = la tete a bouge : la tete epinglee n'est plus celle de la PR
-#   4 = les checks : reponse illisible, liste vide, champ manquant, gate absente/rouge/en attente
+#   4 = les checks : reponse illisible, liste vide, champ manquant, gate absente, ou un
+#       check quelconque de la tete rouge ou en attente
 #   5 = l'approbation n'a pas ete relue APPROVED
 #   7 = label restreint (critical, security, harness-change)
 #   8 = la PR ferme une issue (closingIssuesReferences)
@@ -418,9 +419,11 @@ function Get-PrReviewDecision {
         Le champ reviewDecision de la PR, relu apres l'approbation.
     .DESCRIPTION
         #6071 : le champ de GitHub (GraphQL) fait foi — c'est lui qui bloque la
-        fusion quand la branche exige une revue. L'approximation REST du helper
-        (Get-PullRequestReviewDecision) sert de repli quand la lecture GraphQL
-        echoue. Une reponse illisible n'est PAS une approbation.
+        fusion quand la branche exige une revue. Une reponse illisible n'est PAS une
+        approbation : aucun repli sur les revues REST, qui montrent une approbation
+        posee sur un commit plus ancien.
+        Le champ suit l'approbation avec un peu de retard : trois lectures au plus,
+        a trois secondes, tant qu'il n'est pas tranche.
     .OUTPUTS
         @{ Ok = bool; Decision = string }
     #>
@@ -429,18 +432,20 @@ function Get-PrReviewDecision {
         [Parameter(Mandatory)][int]$Number
     )
 
-    $savedEap = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    $raw = @(& gh pr view $Number --repo $Repo --json reviewDecision --jq .reviewDecision 2>$null)
-    $exit = $LASTEXITCODE
-    $ErrorActionPreference = $savedEap
-    if ($exit -eq 0 -and $raw.Count -gt 0) {
-        $value = "$($raw[-1])".Trim()
-        if ($value -and $value -ne 'null') { return [pscustomobject]@{ Ok = $true; Decision = $value } }
+    $read = [pscustomobject]@{ Ok = $false; Decision = $null }
+    foreach ($try in 1..3) {
+        if ($try -gt 1) { Start-Sleep -Seconds 3 }
+        $savedEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        $raw = @(& gh pr view $Number --repo $Repo --json reviewDecision --jq .reviewDecision 2>$null)
+        $exit = $LASTEXITCODE
+        $ErrorActionPreference = $savedEap
+        $value = if ($exit -eq 0 -and $raw.Count -gt 0) { "$($raw[-1])".Trim() } else { '' }
+        $read = if ($value -and $value -ne 'null') { [pscustomobject]@{ Ok = $true; Decision = $value } }
+                else { [pscustomobject]@{ Ok = $false; Decision = $null } }
+        if ($read.Decision -in @('APPROVED', 'CHANGES_REQUESTED')) { break }
     }
-    $rest = Get-PullRequestReviewDecision -Repo $Repo -Number $Number
-    if (-not $rest.Ok) { return [pscustomobject]@{ Ok = $false; Decision = $null } }
-    return [pscustomobject]@{ Ok = $true; Decision = $rest.Decision }
+    return $read
 }
 
 function Send-DashboardReport {
@@ -573,7 +578,11 @@ if ($ReviewFile) {
         Write-Host "✗ CHECKS: aucun profil CI declare pour $Repo — refus (fail-closed), rien n'a ete ecrit." -ForegroundColor Red
         exit 4
     }
-    $niChecks = @($facts.Checks | Where-Object { "$($_.Name)" -match $niProfile.Pattern })
+    # TOUS les checks de la tete comptent, sur leur dernier run. Le profil et la liste
+    # des gates ne disent que ce qui doit etre PRESENT : un check rouge qu'ils ne
+    # nomment pas (roo-state-manager-windows du sous-depot, sync) est rouge aussi.
+    $niLatest = @(Select-LatestCheckRun -Checks $facts.Checks)
+    $niChecks = @($niLatest | Where-Object { "$($_.Name)" -match $niProfile.Pattern })
     $niMissing = Get-CiMissingRequiredChecks -Profile $niProfile -Checks $niChecks
     if ($niMissing.Count -gt 0) {
         Write-Host "✗ CHECKS: rollup CI incomplet — check(s) requis absent(s) :" -ForegroundColor Red
@@ -581,7 +590,7 @@ if ($ReviewFile) {
         Write-Host "  rien n'a ete ecrit." -ForegroundColor Red
         exit 4
     }
-    $niGate = Get-CiRollupGate -Checks $niChecks
+    $niGate = Get-CiRollupGate -Checks $niLatest
     if (@($niGate.Pending).Count -gt 0 -or @($niGate.Failed).Count -gt 0) {
         Write-Host "✗ CHECKS: CI en attente ou en echec — rien n'a ete ecrit." -ForegroundColor Red
         $niGate.Pending | ForEach-Object { Write-Host "  - $($_.Name): $($_.Status)" -ForegroundColor Yellow }
@@ -596,7 +605,7 @@ if ($ReviewFile) {
         $niVerdict.Pending | ForEach-Object { Write-Host "  - attente : $_" -ForegroundColor Yellow }
         exit 4
     }
-    Write-Host "  checks : $(@($facts.Checks).Count) lus, gates verifiees" -ForegroundColor Green
+    Write-Host "  checks : $($niLatest.Count) lus, tous verts, gates verifiees" -ForegroundColor Green
 
     # --- 5. label restreint (code 7) ---
     $restricted = @($pr.Labels | Where-Object { "$_" -in @('critical', 'security', 'harness-change') })
