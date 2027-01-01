@@ -296,6 +296,103 @@ for (const [name, command] of PASS_V3) {
   );
 }
 
+// --- Revue ai-01 du 31/12 (#6033) : les cinq trous et les neuf defauts -------
+// La revue a sur les 15 defauts injectes dans le nouveau code : 5 vus, 9
+// passes inaperus. Chaque cas ci-dessous est le CONTRE-EPREUVE d'un defaut :
+// la forme correcte donne le verdict attendu, la forme injectee fait
+// rougir CE cas. Une suite qui ne voit pas un defaut ne tient pas.
+
+const DENY_REVIEW = [
+  // Trou 1 : un here-string (`<<<`) lu comme un here-document — le corps
+  // qui suivait etait masque, le `rm` passait.
+  ["here-string suivi d'un rm", "cat <<<EOF\nrm -rf y"],
+  [
+    "here-string dans une substitution quotee, puis un rm",
+    'echo "$(cat <<<EOF\n)"; rm -rf y',
+  ],
+  // Trou 2 : une commande APRES le marqueur de fin d'un here-document, dans
+  // la substitution — elle est lancee, elle n'est pas du texte.
+  [
+    "commande apres le marqueur de fin, dans la substitution",
+    "git commit -m \"$(cat <<'EOF'\nfix: x\nEOF\nrm -rf y\n)\"",
+  ],
+  [
+    "idem, entre accents graves",
+    "echo \"`cat <<'EOF'\nfix: x\nEOF\nrm -rf y\n`\"",
+  ],
+  // Trou 3 : la chaine ANSI-C (`$'…'`) n'etait pas connue — le `rm` reel
+  // derriere un guillemet que bash ne ferme pas la passait.
+  ["chaine ANSI-C puis un rm reel", "grep $'a\\'' f && rm -rf y"],
+  // Le marqueur de fin d'un here-document ne mange pas la suite.
+  ["la commande qui suit un here-document est lue", "cat <<'EOF'\nbody\nEOF\nrm -rf y"],
+  ["un here-document et un rm dans la meme etape", "cat <<'EOF' && rm -rf y"],
+  // Defaut 6 : toute sous-commande de git prise pour une recherche.
+  ["une sous-commande git n'est pas une recherche", "cd x && git commit -m 'rm -rf' fichier"],
+  [
+    "une sous-commande git n'est pas une recherche (operande nu)",
+    "cd x && git commit 'rm -rf' fichier",
+  ],
+  // Defauts 7 et 8 : un `$(` echappe ou ferme n'ouvre pas de substitution.
+  ["un $( echappe n'ouvre pas de substitution", "git commit -m \"\\$(cat <<'EOF'\n\" && rm -rf y\nEOF"],
+  ["un $( ferme n'ouvre pas de substitution", "git commit -m \"$(cat <<EOF)\nEOF\n\" && rm -rf y"],
+  [
+    "un $( ferme n'ouvre pas de substitution (guillemet ouvert)",
+    'git commit -m "$(cat <<EOF) \n"; rm -rf y',
+  ],
+];
+
+const PASS_REVIEW = [
+  // Contre-epreuve du trou 1 : un here-string sans rm ne bloque rien.
+  ["here-string sans rm", 'cat <<<"hello" && git status'],
+  [
+    "here-string dont le texte porte rm (pas une commande)",
+    'git status && cat <<< "rm -f y"',
+  ],
+  // Contre-epreuve du trou 4 : la valeur d'une option n'est pas le motif
+  // (`grep -A 3 'rm -rf'` : le `3` est le contexte, le motif est `'rm -rf'`).
+  ["motif de grep apres -A (valeur separee)", "cd x && grep -A 3 'rm -rf' fichier"],
+  ["motif de grep apres -m (valeur separee)", "cd x && grep -m 1 'rm -rf' fichier"],
+  ["motif de rg apres -g (valeur separee)", "cd x && rg -g '*.sh' 'rm -rf' src/"],
+  ["motif de rg apres -t (valeur separee)", "cd x && rg -t sh 'rm -rf' src/"],
+  ["motif de rg apres --glob (valeur separee)", "cd x && rg --glob '*.sh' 'rm -rf' src/"],
+  ["motif de git grep apres -A", "cd x && git grep -A 3 'rm -rf' -- path"],
+  ["motif de grep -e apres -A", "cd x && grep -A 3 -e 'rm -rf' fichier"],
+  ["motif de grep apres -C", "cd x && grep -C 1 'rm -rf' fichier"],
+  ["motif de grep apres --after-context", "cd x && grep --after-context 3 'rm -rf' fichier"],
+  // Defauts 1 a 5 et 9 : le motif, sa forme, ses options et ses echappements.
+  ["motif de fgrep", "cd x && fgrep -n 'rm -rf' fichier"],
+  ["motif de git -c grep", "cd x && git -c core.pager=cat grep -n 'rm -rf' -- path"],
+  ["motif de git --git-dir grep", "cd x && git --git-dir repo grep -n 'rm -rf' -- path"],
+  ["motif de grep sur plusieurs mots", "cd x && grep -n 'x rm' fichier"],
+  [
+    "motif de grep -e sur plusieurs mots",
+    "cd x && grep -e 'a' -e 'x rm' fichier",
+  ],
+  ["motif de grep avec un echappement", 'cd x && grep -n "a\\" rm" fichier'],
+  // Contre-epreuve du trou 3 : le texte d'une chaine ANSI-C n'est pas une
+  // commande.
+  ["ANSI-C : le texte porte rm, pas une commande", "git status && printf $'rm -f y'"],
+  ["ANSI-C seule, sans rm", "printf $'a\\tb' && git status"],
+];
+
+for (const [name, command] of DENY_REVIEW) {
+  const r = call("Bash", { command });
+  check(
+    "refuse (revue du 31/12): " + name,
+    r.code === 2 && r.stdout === "",
+    "exit=" + r.code + " stdout=" + r.stdout
+  );
+}
+
+for (const [name, command] of PASS_REVIEW) {
+  const r = call("Bash", { command });
+  check(
+    "passe (revue du 31/12): " + name,
+    r.code === 0 && r.stdout === "",
+    "exit=" + r.code + " stderr=" + r.stderr
+  );
+}
+
 // Le volet 1 reste deny-wide sur le texte brut : avec un `cd`, un `rm` entre
 // guillemets ou dans un here-document est toujours refuse.
 for (const [name, command] of [
