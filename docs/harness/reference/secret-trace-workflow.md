@@ -1,9 +1,28 @@
 # Workflow de retrait d'un secret des traces
 
-**Version :** 1.4.0
+**Version :** 1.6.0
 **Origine :** 28/12/2026 — lane `myia-ai-01:LivresAgités` ; le jeton MCP actif est
 apparu en clair dans la sortie d'une commande de session (listage des routes REST
 `/mcp`). Organe : `scripts/security/secret-trace-workflow.py`.
+**1.6.0 :** 01/01/2027 — #6083, suite (demande de `myia-ai-01`, 01/01 13:24Z) : par
+empreinte seule, la limite était écrite dans le rapport et dans le JSON, mais le **code
+de sortie** restait `0` — un script lisait « 0 occurrence, 0 non mesuré » comme une
+preuve. Mesuré sur ce siège : neuf fichiers porteurs, code `0`, occurrences `0`, alors
+que la valeur y était **26 fois**. La limite va maintenant au code de sortie : tout
+recompte à 0 par empreinte seule rend **`2`**, et le JSON dit `zero_is_proof: false`.
+Deux sens de test en plus : une empreinte SHA-256 ou un SHA de commit **en
+majuscules** ne sont pas des faux positifs (un candidat ne compte que si son empreinte
+correspond) et un champ `*_SHA256_8` n'est ni compté ni masqué.
+**1.5.0 :** 01/01/2027 — #6083 : par empreinte seule, la forme « hex » ne lisait que les
+minuscules et « alnum » demandait 40 caractères ; une valeur de 32 hex en majuscules
+n'était vue que par `clé = valeur` — comptée 1 sur 2 sur un vrai siège, et `--apply`
+rendait « masqué et vérifié » avec la valeur encore là. Hex se lit sans distinction de
+casse, `alnum` descend à 32. Mesure (po-2027, lecture seule) : un transcript de 296 Mo,
++3,5 % sur les meilleurs tours, bruit du même ordre ; sur un dossier réel de traces
+(1,37 Gio), les candidats « alnum » passent de 838 895 à 2 700 390 (× 3,2), « hex » de
+286 606 à 287 016, les deux autres formes inchangées, et la **durée ne bouge pas** :
+médiane 320,9 s avant contre 320,1 s après (−0,3 %), alors que l'amplitude entre deux
+tours d'un même organe va de 7 % à 28 %.
 **1.4.0 :** 31/12/2026 — #6011 : le geste délégué peut avoir **écrit sans avoir pu relire**
 (le délégué répond `6`, `written-unverified`) ; l'organe lit alors le **manifeste
 d'abord** et ne dit « vérifié » que de ce qu'il a lui-même relu — un fichier délégué
@@ -66,11 +85,13 @@ ce code serait une divergence de plus.
 | Mode | Recherche | Mesure (ai-01, 29/12/2026, 69 transcriptions, 73 Mo) |
 |---|---|---|
 | **valeur connue** (`--secret-file`) | la valeur elle-même : ses octets littéraux, plus sa forme échappée JSON (une transcription JSON la conserve ainsi). Recherche directe ; les formes génériques ne sont pas lancées — un candidat de forme ne compte que si son empreinte est celle de la valeur, c'est donc la valeur elle-même, déjà trouvée | 0,4 s |
-| **empreinte seule** (`--sha256`, `--md5`, ou un préfixe) | les formes génériques : hexadécimal 32–128, alphanumérique 40–120, JWT, `clé = valeur` ; un candidat est retenu si son empreinte correspond | 8,3 s (≈ 9 Mo/s) |
+| **empreinte seule** (`--sha256`, `--md5`, ou un préfixe) | les formes génériques : hexadécimal 32–128 sans distinction de casse, alphanumérique 32–120, JWT, `clé = valeur` ; un candidat est retenu si son empreinte correspond | 8,3 s (≈ 9 Mo/s) ; en 1.6.0, po-2027, dossier réel de 1,37 Gio : 320,1 s (≈ 4,3 Mo/s), médiane de 3 tours, écart −0,3 % |
 
 - **Limite déclarée** : par empreinte seule, une valeur dont la forme n'est pas dans la
-  liste n'est **pas vue**. La sortie le dit (`LIMITE` en texte, `limits` en JSON) ; pour
-  chercher la valeur elle-même, passer `--secret-file`.
+  liste n'est **pas vue** — ni plus courte que 32 caractères. La sortie le dit (`LIMITE` en texte, `limits` en JSON) ; pour
+  chercher la valeur elle-même, passer `--secret-file`. **La limite va aussi au code de
+  sortie** : un recompte à 0 par empreinte seule rend `2`, jamais `0` (`zero_is_proof:
+  false` en JSON) — un script ne lit pas ce 0 comme une preuve (#6083).
 - **Empreinte complète** : `--sha256` et `--md5` sont comparés en entier ; 8 hexadécimaux
   sont un préfixe, et il faut le dire (`--sha256-prefix`, `--md5-prefix`).
 - **Gros fichiers** : lus par blocs de 8 Mio, avec un chevauchement de 64 Kio — aucune
@@ -129,9 +150,9 @@ ce code serait une divergence de plus.
 
 | Code | Sens |
 |---|---|
-| `0` | aucune occurrence, et tout ce qui a été demandé a été lu |
+| `0` | aucune occurrence, et tout ce qui a été demandé a été lu : **la valeur elle-même a été cherchée** (`--secret-file`) |
 | `1` | usage : argument manquant ou illisible |
-| `2` | rien trouvé dans ce qui a été lu, mais au moins un élément n'a pas été mesuré (nommé) |
+| `2` | rien trouvé dans ce qui a été lu, mais au moins un élément n'a pas été mesuré (nommé) — **par empreinte seule, toujours** : une valeur de forme inconnue n'est pas vue, et 0 n'est pas une preuve |
 | `3` | occurrences trouvées sur une surface possédée, rien n'a été écrit (relevé) |
 | `4` | occurrences dans une surface qu'on ne possède pas : décision du propriétaire requise |
 | `5` | `--apply` demandé : geste délégué en échec, ou vérification incomplète — un fichier délégué n'a pas pu être relu (`not_reread`), ou une occurrence reste. La sauvegarde du caviardage doit être restituée |
@@ -142,7 +163,8 @@ Quand plusieurs s'appliquent : `5` > `4` > `3` > `6` > `2` > `0`.
 **Un relevé par défaut (les cinq surfaces) ne rend donc jamais `0`** : `archives` et
 `index` ne sont pas mesurables depuis un script local. `0` exige des surfaces toutes
 mesurées — `--surface traces`, plus `--surface mirror` quand `ROOSYNC_SHARED_PATH` est
-posée.
+posée. **Et par empreinte seule, jamais non plus** : `0` suppose la valeur elle-même
+cherchée.
 
 ## 4. Usage
 
@@ -215,15 +237,20 @@ exposé — décision rotation-vs-risque-accepté à l'ayant-cause et au mainten
 
 ## 7. Tests
 
-`scripts/testing/python/test_secret_trace_workflow.py` — **29 cas**, stdlib `unittest`,
+`scripts/testing/python/test_secret_trace_workflow.py` et
+`…_snapshots.py` — **41 cas**, stdlib `unittest`,
 corps jetables, valeurs synthétiques ; le vrai script est lancé en sous-processus. Joué
 en CI par `python3 -m unittest discover -s scripts/testing/python` (job
 `scheduling-harness`). Chaque cas de la revue du 28/12 y est rejoué : valeur hors des
 formes plantée trois fois, gros fichier lu par blocs, racine du miroir absente,
 surfaces non mesurées. Les cas de #6011 (31/12/2026) rejouent le **vrai** délégué :
 un délégué qui a écrit sans pouvoir relire (`6`), un délégué interrompu, un fichier
-délégué que l'organe ne peut pas relire (`not_reread`, code `5`). Les 8 cas nouveaux
-échouent sur la tête précédente `7292de16` (mesuré) ; les 21 cas antérieurs y passent.
+délégué que l'organe ne peut pas relire (`not_reread`, code `5`). Les cas de #6083
+(01/01/2027) rejouent les deux sens : la valeur de 32 hex **en majuscules** est vue
+par empreinte seule là où elle ne l'était pas, et une empreinte SHA-256 ou un SHA de
+commit en majuscules **ne** sont **pas** des faux positifs ; un champ `*_SHA256_8`
+n'est ni compté ni masqué ; et tout recompte à 0 par empreinte seule rend `2`, avec
+`zero_is_proof` faux — les 6 cas nouveaux échouent sur la version 1.4.0 (mesuré).
 
 ---
 
