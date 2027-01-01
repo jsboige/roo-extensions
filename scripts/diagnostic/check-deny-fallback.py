@@ -44,7 +44,7 @@ La cle `deniedMcpServers` est lue par le lecteur partage
 `denied_mcp_servers.py` -- les trois fichiers settings que le client lit
 (scope local du projet, scope projet, scope user). Une entree de forme
 `serverCommand` / `serverUrl` ne nomme pas un serveur : elle est RAPPORTEE
-comme non lue, jamais ignoreee en silence.
+comme non lue, jamais ignoree en silence.
 
 Decision user consignee (#5365) : deny-fallback-decisions.json, livre a cote
 du script, porte les arbitrages deja rendus (cle machine + workspace + outil,
@@ -692,7 +692,12 @@ def _write_settings(path, deny):
 
 
 def selftest():
+    global user_home
     tmp = Path(tempfile.mkdtemp(prefix="check-deny-fallback-selftest-"))
+    # Hermetique (#6089) : le home des scenarios est le repertoire temporaire,
+    # sans settings. Sur un siege qui coupe `jupyter-papermill`, lire le vrai
+    # home rendait rouges les scenarios qui attendent un handshake.
+    real_home, user_home = user_home, lambda: tmp
     ws = tmp / "ws"
     ws.mkdir()
     (ws / "test.ipynb").write_text("{}", encoding="utf-8")
@@ -995,6 +1000,8 @@ def selftest():
     text = report_text(unmeasured_records)
     if "[CLEAN]" in text or "[INCOMPLETE]" not in text or "[FINDINGS]" in text:
         failures.append(f"N: un besoin non mesure ne doit pas se resume par [CLEAN]: {text!r}")
+
+    user_home = real_home
 
     # Cleanup : fichiers nommes, pas de rmtree sauvage.
     for name in ("stA.json", "fake_mcp_server.py", "dead_server.py", "decisions_bad.json"):

@@ -38,7 +38,7 @@ La cle `deniedMcpServers` est lue par le lecteur partage
 `denied_mcp_servers.py` (meme module pour les trois organes) : les trois
 fichiers settings que le client lit pour ce siege. Une entree de forme
 `serverCommand` / `serverUrl` ne nomme pas un serveur : elle est RAPPORTEE
-comme non lue, jamais ignoreee en silence.
+comme non lue, jamais ignoree en silence.
 
 Sortie (revue ai-01 04/11 — l'automate qui lit `$?` ne lit pas le docstring) :
 
@@ -271,7 +271,7 @@ def probe(servers, timeout, do_handshake, workspace):
             record["detail"] = ("coupe sur intention (deniedMcpServers) : "
                                 + ", ".join(slot["denied_by"]))
             if slot["disabled"]:
-                record["detail"] += (f" ; aussi absent de projects[].disabledMcpServers"
+                record["detail"] += (f" ; aussi liste dans projects[].disabledMcpServers"
                                      f" ({_shown(slot['disable_keys'])})")
         elif slot["disabled"] and entry is None:
             record["verdict"] = "STALE-DISABLE"

@@ -284,6 +284,18 @@ class DeniedServersChangeTheAnswer(unittest.TestCase):
         self.assertEqual([f["code"] for f in fleet["findings"]],
                          ["DENIED_ENTRY_UNREADABLE"])
 
+    def test_the_selftest_does_not_depend_on_the_cuts_of_the_seat(self):
+        # Le siege qui coupe `jupyter-papermill` dans son home est justement
+        # celui que #6089 vise : le selftest de la sonde doit y rester vert.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".claude").mkdir()
+            (root / ".claude" / "settings.json").write_text(json.dumps(
+                {"deniedMcpServers": [{"serverName": "jupyter-papermill"}]}),
+                encoding="utf-8")
+            code, out = run_script(DENY, ["--selftest"], root, root)
+        self.assertEqual(code, 0, out)
+
 
 if __name__ == "__main__":
     unittest.main()

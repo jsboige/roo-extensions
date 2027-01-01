@@ -2,13 +2,13 @@
 """
 denied_mcp_servers.py — lecteur partage de la cle `deniedMcpServers` (#6089).
 
-Une serveur MCP coupe sur INTENTION ne doit pas se lire comme un serveur
+Un serveur MCP coupe sur INTENTION ne doit pas se lire comme un serveur
 casse : ni par `check-mcp-seats.py` (qui le mesurerait DEAD faute de le
-trouver coupe), ni par `check-deny-fallback.py` (qui proverait le repli muet
+trouver coupe), ni par `check-deny-fallback.py` (qui dirait le repli muet
 alors qu'il ne demarre jamais), ni par `verify-fleet-manifest.py` (qui verrait
 un serveur requis sans rien voir de sa coupe).
 
-La cle elle-meme est un cle de SETTINGS, pas de `~/.claude.json` : c'est le
+La cle elle-meme est une cle de SETTINGS, pas de `~/.claude.json` : c'est le
 seul emplacement ou une lane peut dire « ce serveur-la, sur ce workspace-la,
 je le coupe » sans toucher a la config machine. Les trois scopes que Claude
 Code lit (mesure client 2.1.358, jsboige/claudish#2174, une cle a la fois) :
@@ -17,15 +17,15 @@ Code lit (mesure client 2.1.358, jsboige/claudish#2174, une cle a la fois) :
   2. `<workspace>/.claude/settings.json`          (scope projet)
   3. `~/.claude/settings.json`                   (scope user)
 
-La valeur est une LISTE d'entrees ; chaque entry porte EXACTEMENT un de
+La valeur est une LISTE d'entrees ; chaque entree porte EXACTEMENT un de
 `serverName`, `serverCommand`, `serverUrl` (schema client, mesure sur le
 binaire : « Entry must have exactly one of "serverName", "serverCommand", or
 "serverUrl" »). Seul `serverName` nomme un serveur : c'est la seule forme que
 ce lecteur sait rendre. Les deux autres formes sont RAPPORTEES comme non lues
 — jamais ignorees en silence (une coupe qu'on ne sait pas nommer est une
-coupe qu'on ne peut pas dire « coup sur intention »).
+coupe qu'on ne peut pas dire « coupe sur intention »).
 
-Plafond declare (le lecteur ne pretends pas plus) :
+Plafond declare (le lecteur ne pretend pas plus) :
   - les fichiers settings sont lus DANS LE WORKSPACE DONNE ; Claude Code
     remonte aussi vers les repertoires parents, ce lecteur non (il dit ce qu'il
     lit, et il nomme les trois fichiers qu'il lit) ;
@@ -92,10 +92,10 @@ def read_denied_servers(workspace, home=None, paths=None):
 
     Retourne :
       "denied"      {nom_serveur: [chemin_du_fichier, ...]} — lus, nommes
-      "unreadable"  [{"source": chemin, "form": forme}] — entries lues mais
+      "unreadable"  [{"source": chemin, "form": forme}] — entrees lues mais
                      non traduisibles en nom (serverCommand / serverUrl /
                      forme inconnue) ; jamais ignorees en silence
-      "errors"      ["chemin: raison"] — fichiers ports de la cle illisibles
+      "errors"      ["chemin: raison"] — fichiers porteurs de la cle illisibles
                      (absents : rien, ce n'est pas une erreur)
 
     Une entree qui porte `serverName` ET une autre forme est un cas que le
@@ -225,7 +225,7 @@ def selftest():
             print(f"  {failure}")
         return 1
     print("[SELFTEST] PASS (8 scenarios: cle absente, serverName lu, sources "
-          "nomees, formes serverCommand/serverUrl rapportees, forme inconnue, "
+          "nommees, formes serverCommand/serverUrl rapportees, forme inconnue, "
           "conteneur non-liste, fichier illisible)")
     return 0
 

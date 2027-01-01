@@ -42,6 +42,12 @@ class SeatContract(unittest.TestCase):
         self.ws = self.root / "ws"
         self.ws.mkdir()
         self.user_config = self.root / "claude.json"
+        # Le home est toujours celui du test (#6089) : un siege qui coupe un
+        # serveur dans son vrai `~/.claude/settings.json` ne doit changer
+        # aucun de ces verdicts.
+        original_home = cms.user_home
+        cms.user_home = lambda: self.root
+        self.addCleanup(setattr, cms, "user_home", original_home)
 
     def install(self, workspace_servers=None, user_config=None,
                 user_config_raw=None, handshake=None, denied=None):
@@ -61,14 +67,10 @@ class SeatContract(unittest.TestCase):
             cms._load_handshake = lambda: handshake
             self.addCleanup(setattr, cms, "_load_handshake", original_hs)
         if denied is not None:
-            # La coupe sur intention (#6089) se lit dans les fichiers settings
-            # du siege : le home du test et le scope local du projet.
+            # La coupe sur intention (#6089), dans le scope local du projet.
             (self.ws / ".claude").mkdir(parents=True, exist_ok=True)
             (self.ws / ".claude" / "settings.local.json").write_text(
                 json.dumps({"deniedMcpServers": denied}), encoding="utf-8")
-            original_home = cms.user_home
-            cms.user_home = lambda: self.root
-            self.addCleanup(setattr, cms, "user_home", original_home)
 
     def run_main(self, *extra):
         return cms.main(["--workspace", str(self.ws), *extra])
@@ -334,7 +336,7 @@ class SeatContract(unittest.TestCase):
 
     def test_a_denied_entry_of_another_form_is_reported_not_ignored(self):
         # `serverCommand` / `serverUrl` ne nomment pas un serveur : l'entree
-        # est rapportee, jamais ignoreee en silence.
+        # est rapportee, jamais ignoree en silence.
         self.install(
             workspace_servers={"off-one": {"command": "node", "args": []}},
             user_config={},
