@@ -234,9 +234,10 @@ python scripts/diagnostic/audit-stale-mcp-disables.py --selftest
 
 Vérification **lecture seule** du siège Claude Code de la machine contre le manifeste déclaratif `.claude/configs/fleet-manifest.json` (pattern source : devstack `pi-packages.json`). Le manifeste déclare l'état attendu (`required` / `allowed` / `retired`) ; le vérificateur lit les **trois emplacements** d'état MCP de `~/.claude.json` (#3137) — dont l'emplacement 3 `projects[<path>].disabledMcpServers`, qui **prime** sur l'activation. Complément de `audit-stale-mcp-disables.py` (qui audite les chemins fantômes en détail) : ici on compare à l'état attendu flotte, là-bas on détecte les résidus de déménagement.
 
-- **MANIFEST_UNKNOWN / MISSING_REQUIRED / REQUIRED_DISABLED / RETIRED_PRESENT** (exit 2) — la machine ou sa config vivante dévie du manifeste. `required` est vérifié sur la **seule location 1** (user-scope, le contrat de `semantics.required`) — une install workspace-scope sous un autre projet ne le satisfait pas (#4336, réserve (A) de #4338) ; `retired` et les résidus restent mesurés sur l'union des locations 1+2+4 de **tous** les projets connus de `~/.claude.json` (#4904).
+- **MANIFEST_UNKNOWN / MISSING_REQUIRED / REQUIRED_DISABLED / REQUIRED_DENIED / RETIRED_PRESENT** (exit 2) — la machine ou sa config vivante dévie du manifeste. `required` est vérifié sur la **seule location 1** (user-scope, le contrat de `semantics.required`) — une install workspace-scope sous un autre projet ne le satisfait pas (#4336, réserve (A) de #4338) ; `retired` et les résidus restent mesurés sur l'union des locations 1+2+4 de **tous** les projets connus de `~/.claude.json` (#4904). `REQUIRED_DENIED` = un serveur requis **coupé sur intention** par la clé `deniedMcpServers` d'un fichier settings (#6089, voir `denied_mcp_servers.py` ci-dessous).
 - **UNEXPECTED_SERVER** (warn ; exit 2 avec `--strict`) — serveur hors inventaire, jugé sur la location 1 et sur les locations 2 et 4 du **seul workspace vérifié** (`--workspace`). Un serveur déclaré par le `.mcp.json` d'un projet **voisin** n'est pas un finding de ce workspace : le conseil « add to allowed, or remove » ne doit pas prescrire un geste sur l'état d'une autre lane (#4917).
 - **GHOST_DISABLE_PATH / DISABLE_OF_UNINSTALLED** (warns ; exit 2 avec `--strict`) — désactivations sous chemin disparu (#4195), désactivation résiduelle d'un serveur non installé.
+- **DENIED_ENTRY_UNREADABLE** (warn) / **DENIED_STATE_UNREADABLE** (erreur) — une entrée de `deniedMcpServers` d'une forme que le lecteur ne traduit pas en nom de serveur (`serverCommand`, `serverUrl`), ou un fichier settings illisible : l'état des coupes est rapporté, jamais supposé (#6089).
 
 ```powershell
 # Vérifier la machine courante (machine = COMPUTERNAME, workspace = cwd)
@@ -348,11 +349,27 @@ powershell -ExecutionPolicy Bypass -File scripts\diagnostic\classify-machine-usa
 powershell -ExecutionPolicy Bypass -File scripts\scheduling\install-usability-classifier-task.ps1 -DryRun
 ```
 
+### `denied_mcp_servers.py` (#6089 — la coupe sur intention)
+
+Lecteur **partagé** de la clé `deniedMcpServers` : un serveur MCP coupé **sur intention** par une lane (pour libérer de la mémoire — ≈ 1 Go de processus MCP par session ouverte, mesuré po-2025). La clé est une clé de **settings**, lue par le client dans les trois scopes : `<ws>/.claude/settings.local.json`, `<ws>/.claude/settings.json`, `~/.claude/settings.json`. Une entrée `{"serverName": "…"}` nomme le serveur ; une entrée `{"serverCommand": …}` / `{"serverUrl": …}` ne le nomme pas.
+
+- **Un serveur coupé n'est pas un serveur cassé.** Trois organes le disent désormais, chacun avec le fichier qui le dit : `check-mcp-seats.py` (verdict `DENIED`, **aucun handshake tenté** — lancer le serveur serait exactement ce que la coupe évite ; exit 0, ce n'est pas une absence mesurée) · `check-deny-fallback.py` (`FALLBACK-DISABLED-SEAT`, exit 2) · `verify-fleet-manifest.py` (`REQUIRED_DENIED` si le serveur est requis, exit 2).
+- **Jamais en silence** : une entrée d'une forme non traduisible est **rapportée** (`DENIED_ENTRY_UNREADABLE`) ; un fichier settings illisible est une **erreur d'instrument** (`DENIED_STATE_UNREADABLE`).
+- L'**écriture** de la clé n'est pas câblée : « quel serveur une lane coupe » est son propre choix.
+
+```powershell
+# L'état des coupes d'un siège (lecture seule)
+python scripts/diagnostic/denied_mcp_servers.py --workspace <chemin>
+
+# Fixtures synthétiques (8 scénarios)
+python scripts/diagnostic/denied_mcp_servers.py --selftest
+```
+
 ### `check-deny-fallback.py`
 
 Sonde **deny-sans-repli** au démarrage (#4340, mandat user 24/10 — incident po-2027 : le repli `jupyter-papermill` désigné par la règle n'a jamais été provisionné, indétecté des semaines, fallback interdit normalisé à la place). Pour chaque outil deny dont une règle désigne un repli canonique unique (`DENY_FALLBACK_MAP`, démarre à `NotebookEdit` → `jupyter-papermill`) : le serveur repli est-il configuré et **répond-il** ? La vérification est un **handshake stdio réel** (`initialize` → `tools/list`) — jamais les drapeaux : `disabled: true` dans une entrée `.mcp.json` est inert sur un siège Claude Code (mesuré po-2025 24/10), seul `projects[<ws>].disabledMcpServers` désactive effectivement.
 
-- **Statuts** : `INERT` (outil non deny — le workspace décide) / `OK` / `DENY-WITHOUT-FALLBACK` (l'incident po-2027) / `FALLBACK-DISABLED-SEAT` / `FALLBACK-DEAF` (handshake muet ou 0 outil).
+- **Statuts** : `INERT` (outil non deny — le workspace décide) / `OK` / `DENY-WITHOUT-FALLBACK` (l'incident po-2027) / `FALLBACK-DISABLED-SEAT` (le siège coupe le serveur : `disabledMcpServers` **ou** `deniedMcpServers`, #6089 — le fichier qui le dit est nommé) / `FALLBACK-DEAF` (handshake muet ou 0 outil).
 - **Exit codes** : 0 rien à signaler / 1 erreur d'instrument / 2 ≥1 finding — c'est le contrat sur lequel branche le pré-vol executor (`scripts/claude/executor-preflight.ps1`, WARN-never-block posture #3169 : la **capacité** est bloquée, jamais de workaround ; le cycle continue).
 - **Timeout défaut 30 s**, délibéré sur le `CONNECT_TIMEOUT` de l'hôte : un serveur plus lent que le cutoff de l'hôte est un repli effectivement absent, pas lent.
 - Le provisioning reste une **décision par workspace** (arbitrage user 24/10) — pas de déploiement flotte aveugle.
@@ -363,7 +380,7 @@ Sonde **deny-sans-repli** au démarrage (#4340, mandat user 24/10 — incident p
 # Sonder un siege (le deny actif EST le signal d'opt-in de la verification)
 python scripts/diagnostic/check-deny-fallback.py --workspace <chemin>
 
-# Fixtures synthetiques + handshake reel contre un fake serveur MCP (27 scenarios)
+# Fixtures synthetiques + handshake reel contre un fake serveur MCP (30 scenarios)
 python scripts/diagnostic/check-deny-fallback.py --selftest
 ```
 
