@@ -624,7 +624,7 @@ class WorkflowTestCase(unittest.TestCase):
         code, doc = self.run_json("--sha256-prefix", digest[:16], "--surface", "traces",
                                   "--claude-root", self.traces, "--apply", "--manifest", manifest)
         self.assertEqual(code, 6, doc)
-        self.assertEqual(doc["method"], "digest-only")
+        self.assertEqual(doc["method"], "digest-then-value")
         self.assertEqual(doc["apply"]["value_source"], "recovered-from-traces")
         self.assertTrue(doc["apply"]["written"])
         self.assertTrue(doc["apply"]["verified"])
@@ -633,6 +633,45 @@ class WorkflowTestCase(unittest.TestCase):
         self.assertNotIn(HEXISH.encode("utf-8"), (self.traces / "a.jsonl").read_bytes())
         self.assertIn(b"[REDACTED:", (self.traces / "a.jsonl").read_bytes())
         self.assertTrue(any("16 hex" in limit for limit in doc["limits"]), doc["limits"])
+
+    def test_a_value_recovered_by_its_fingerprint_is_then_searched_itself(self):
+        """Empreinte seule, 1.7.0 : les formes ne lisent ni une valeur collee a un `_`, ni
+        une valeur courte sans mot-cle devant. Des qu'un candidat repond, la valeur est
+        connue : le releve la compte partout, et `--apply` la retire partout. En 1.6.0 :
+        2 occurrences comptees sur 4 (1 sur 4 pour la courte), code 6, « verifie », et la
+        valeur encore sur le disque."""
+        for name, value in (("collee", WORDISH[:-1] + "9"), ("courte", "Zz9-" * 6 + "Q")):
+            with self.subTest(value=name):
+                root = self.tmp / name
+                self.write(root / "seen.txt", "token=%s\n" % value)
+                self.write(root / "bare.txt", "rien %s rien\n" % value)
+                self.write(root / "glued.txt", "x_%s_y\nnom: %s_suite\n" % (value, value))
+                digest = hashlib.sha256(value.encode("utf-8")).hexdigest()
+                target = ("--sha256", digest, "--surface", "traces", "--claude-root", root)
+                code, doc = self.run_json(*target)
+                self.assertEqual((code, doc["summary"]["occurrences"]), (3, 4), doc)
+                self.assertEqual(doc["method"], "digest-then-value")
+                self.assertNotIn(value, json.dumps(doc))
+                code, doc = self.run_json(*target, "--apply", "--manifest", self.tmp / (name + ".json"))
+                self.assertEqual(code, 6, doc)
+                self.assertTrue(doc["apply"]["verified"])
+                self.assertEqual(doc["apply"]["value_source"], "recovered-from-traces")
+                for path in sorted(root.iterdir()):
+                    self.assertNotIn(value.encode("utf-8"), path.read_bytes(), path.name)
+
+    def test_two_candidates_for_one_fingerprint_keep_the_count_of_the_shapes(self):
+        """Empreinte ambigue : aucune valeur n'est choisie, le compte reste celui des
+        formes, et le releve dit qu'il est partiel."""
+        module = _load()
+        self.write(self.traces / "a.txt", "token=%s\ntoken=%s\n" % (HEXISH_UPPER, HEXISH_MIXED))
+        out = io.StringIO()
+        with mock.patch.object(module, "matches", lambda candidate, target: True), \
+                contextlib.redirect_stdout(out):
+            code = module.main(["--sha256-prefix", NO_SUCH_PREFIX, "--surface", "traces",
+                                "--claude-root", str(self.traces), "--json"])
+        doc = json.loads(out.getvalue())
+        self.assertEqual((code, doc["method"], doc["summary"]["occurrences"]), (3, "digest-only", 2), doc)
+        self.assertTrue(any("partiel" in limit and "2 candidats" in limit for limit in doc["limits"]), doc)
 
     def test_recover_value_takes_the_one_candidate_and_refuses_two(self):
         """Un seul candidat repond a l'empreinte : c'est la valeur. Deux candidats
