@@ -78,7 +78,7 @@ appelle `conversation_browser` et rend ces messages verbatim, jamais le JSONL de
   fenêtre : le relever jusqu'à un dernier message entier, ou réduire la fenêtre.
   `messageStart`/`messageEnd` partent de 0 et se prennent sur le `total` de `messageRange` —
   seul compte qui borne, il diffère du `messageCount` de la liste : un appel rend ce `total`, le second
-  lit les dix derniers. `startIndex`/`endIndex` (`summarize`) sont **ignorés en silence**.
+  lit les dix derniers.
 
 Ce qui y est **entamé et pas fini** rejoint la liste, artefact vérifié : le worktree (`git status`),
 les commits non poussés, la PR de la branche (`gh pr view`) et le fil de l'issue

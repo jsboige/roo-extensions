@@ -42,8 +42,7 @@
 #      task_id (taskId is the summarize alias), is bounded on the "messageRange"
 #      total (the only count that bounds: the list's messageCount and the view's
 #      "Messages:" line are two others, measured 4635 vs 3481 and 13/11/11),
-#      detailLevel is refused but startIndex/endIndex are IGNORED SILENTLY
-#      (review 6384919225), task_id takes the taskId returned by list
+#      task_id takes the taskId returned by list
 #      (prefixed, not the bare session UUID), max_output_length is a hard cap
 #      that cuts the END of the window when too low (review 6386103336),
 #      a stale store is said in the report instead of
@@ -344,17 +343,6 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
             }
             if ($s2n -notmatch 'messageRange` .\s+seul compte qui borne') {
                 $findings += 'previous end: the messageRange total is the only count that bounds the view -- the list messageCount and the view "Messages:" line are two others'
-            }
-            # Measured 2026-12-17 (review 6384919225, P2): detailLevel is
-            # refused, startIndex alone raises nothing and the view renders
-            # the whole thread. The first version of this command said "the
-            # tool rejects them": wrong for startIndex, and the dangerous
-            # half -- a bounded-looking read that is not bounded.
-            if ($s2n -notmatch 'startIndex`/`endIndex` \(`summarize`\) sont ignor.s en silence') {
-                $findings += 'previous end: startIndex/endIndex are IGNORED SILENTLY by view, not rejected -- the read must say so'
-            }
-            if ($s2n -match 'outil les refuse') {
-                $findings += 'previous end: "the tool rejects them" is the measured-wrong sentence -- detailLevel is refused, startIndex is ignored silently'
             }
             if ($s2n -notmatch 'la fin r.elle n.a pas .t. lue : le dire dans le rapport, ne pas conclure') {
                 $findings += 'previous end: a store whose end is stale must be said in the report, never concluded as "nothing started"'
@@ -753,19 +741,8 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
         $findings | Should -Not -Match 'the view bound must be taken from the messageRange total'
     }
 
-    It 'MUTANT 32: startIndex/endIndex are no longer said to be ignored silently' {
-        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'sont \*\*ignor.s en silence\*\*' -Put 'sont sans effet'
-        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
-        $findings | Should -Match 'startIndex/endIndex are IGNORED SILENTLY by view'
-        $findings | Should -Not -Match 'measured-wrong sentence'
-    }
-
-    It 'MUTANT 33: the measured-wrong sentence comes back -- "the tool rejects them"' {
-        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find '`startIndex`/`endIndex` \(`summarize`\) sont\s+\*\*ignor.s en silence\*\*' -Put '`detailLevel` et `startIndex` appartiennent a `summarize` : l outil les refuse ; `endIndex`'
-        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
-        $findings | Should -Match 'the measured-wrong sentence'
-        $findings | Should -Match 'startIndex/endIndex are IGNORED SILENTLY by view'
-    }
+    # Mutants 32 and 33 pinned "view ignores startIndex/endIndex silently": it refuses
+    # them since 2026-12-19 (ms#2248), and the command no longer speaks of them.
 
     It 'MUTANT 34: task_id value loses the prefixed taskId of list' {
         $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'sa valeur est le `taskId` rendu par `list`,\s+pas l.UUID nu de la session\.' -Put ''
@@ -779,7 +756,6 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
         $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
         $findings | Should -Match 'cuts the END of the window'
         $findings | Should -Match 'raised to a whole last message'
-        $findings | Should -Not -Match 'startIndex/endIndex are IGNORED SILENTLY by view'
     }
 
     It 'MUTANT 36: the unreadable-end sentence is dropped (the rx#5477 state)' {
