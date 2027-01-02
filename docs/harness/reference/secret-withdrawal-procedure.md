@@ -87,7 +87,8 @@ La condensation a archivé le message et/ou produit un résumé :
 
 ### 3.3 Archives (manuel, geste opérateur G:)
 
-1. Lister : `roosync_dashboard(action:"read_archive", type:…)` ou filesystem
+1. Lister : `roosync_dashboard(action:"read_archive", type:…, maxChars:0)` (sans `maxChars:0`, seules
+   les archives les plus récentes sont listées) ou filesystem
    `$ROOSYNC_SHARED_PATH/dashboards/archive/`.
 2. Le grep de l'**empreinte** ne trouve pas une valeur nue : chercher par la valeur elle-même
    (localement connue) — jamais en la republiant.

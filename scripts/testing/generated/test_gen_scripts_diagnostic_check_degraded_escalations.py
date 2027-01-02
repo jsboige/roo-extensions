@@ -292,6 +292,7 @@ def test_census_arguments_of_a_machine_keep_the_tags_as_given():
     assert arguments == {
         "action": "census",
         "tags": ["degraded", "repaired", "repaired"],
+        "maxChars": 0,
         "type": "machine",
         "machineId": "po-2024",
         "since": "2024-11-11T10:00:00Z",
@@ -307,6 +308,7 @@ def test_census_arguments_of_a_workspace():
     assert arguments == {
         "action": "census",
         "tags": ["degraded", "repaired"],
+        "maxChars": 0,
         "type": "workspace",
         "workspace": "roo",
         "since": "2024-11-11T10:00:00Z",

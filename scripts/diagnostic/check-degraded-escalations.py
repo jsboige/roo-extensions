@@ -1524,6 +1524,9 @@ def read_archive_arguments_for_key(key, archive_file=None):
     pas `machine`) doit valoir pour les DEUX lecteurs — dupliquer le dispatch
     d'identite referait un jour la faute corrigee. On part donc des arguments
     du read et on ne change que l'action (et le fichier demande).
+
+    Sans fichier, l'appel liste les archives : `maxChars: 0` demande TOUS les
+    noms (#5342 : la liste est bornee par defaut, les plus recents d'abord).
     """
     arguments = read_arguments_for_key(key, 0)
     arguments.pop("intercomLimit", None)
@@ -1532,6 +1535,8 @@ def read_archive_arguments_for_key(key, archive_file=None):
     arguments["action"] = "read_archive"
     if archive_file is not None:
         arguments["archiveFile"] = archive_file
+    else:
+        arguments["maxChars"] = 0
     return arguments
 
 
@@ -2394,8 +2399,10 @@ def census_arguments(tags=CENSUS_TAGS, key=None, since=None):
     Avec `key`, l'identite de la cle - la MEME que celle du `read` : un census
     type=workspace sans `workspace` lirait le dashboard DU SIEGE, pas celui de
     la cle (meme piege que #4517 pour `machineId`). `since` : borne basse
-    inclusive d'une page."""
-    arguments = {"action": "census", "tags": list(tags)}
+    inclusive d'une page. `maxChars: 0` : toutes les lignes (#5342 : le census
+    est borne par defaut) ; au-dela du plafond de sortie du serveur, l'organe
+    pagine lui-meme (`_CENSUS_TRUNCATED`)."""
+    arguments = {"action": "census", "tags": list(tags), "maxChars": 0}
     if key is not None:
         identity = read_arguments_for_key(key, 0)
         for field in ("type", "machineId", "workspace"):
@@ -5104,9 +5111,10 @@ le harnais au motif que Git resoudrait hors isolation
         # #4643 — l'identification des lectures d'archives est CELLE du read
         # vivant : machineId pour machine-*, workspace pour workspace-*.
         assert read_archive_arguments_for_key("machine-myia-x") == {
-            "action": "read_archive", "type": "machine", "machineId": "myia-x"}
+            "action": "read_archive", "type": "machine", "machineId": "myia-x",
+            "maxChars": 0}
         assert read_archive_arguments_for_key("global") == {
-            "action": "read_archive", "type": "global"}
+            "action": "read_archive", "type": "global", "maxChars": 0}
         assert read_archive_arguments_for_key(
             "workspace-y", archive_file="workspace-y-2026-11-03T04-00-00.md") == {
             "action": "read_archive", "type": "workspace", "workspace": "y",

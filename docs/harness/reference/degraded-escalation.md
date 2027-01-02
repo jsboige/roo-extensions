@@ -919,7 +919,9 @@ compte. Trois protections :
   caractères, le serveur tronque toute sortie d'outil à 300 000 — JSON cassé,
   exit 1 sur tous les sièges, sonnerie annulée (mesuré 29/11 ; clé par clé :
   95 clés, 2,8 s, aucune troncature). Une clé muette, non servie ou tronquée
-  est **nommée** et les autres restent lues ; passé le budget de la passe,
+  est **nommée** et les autres restent lues. L'appel porte `maxChars: 0` : le
+  census est borné par défaut (#5342), l'organe a besoin de toutes les lignes,
+  et il pagine lui-même au-delà du plafond de sortie. Passé le budget de la passe,
   les clés restantes sont nommées non lues. Ce budget vaut **2,5 s par clé,
   plancher 60 s** : 60 s fixes laissaient 14 à 19 clés sur 95 non lues à
   chaque passe sur les sièges hors LAN (web1, web2, mesuré le 29/11).
