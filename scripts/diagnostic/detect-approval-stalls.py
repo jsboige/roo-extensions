@@ -77,6 +77,56 @@ transcript scanned elsewhere classifies as `unknown`, never as dead -- a
 non-default --root forces it), and a host where the enumeration fails, or a
 process row cannot be dated, degrades to `unknown` = today's behaviour. Both
 defaults are the behaviour itself -- no flag to opt in.
+
+#6097 sharpens the mapping from the host to the SESSION. The per-host rule
+above proves death only: "no live Claude process older than the wait" says
+nothing about WHICH session froze, so on a seat with several open sessions a
+session stopped on purpose kept announcing itself as frozen (reported
+01/01 on myia-po-2025: a lane stopped its session in the middle of a
+`sleep 40`, and the detector called it frozen for a whole day). The client
+keeps one file per running process -- ~/.claude/sessions/<pid>.json -- naming
+the session it drives (`sessionId`) and the start of its process
+(`procStart`), so the pairing is READ, not guessed:
+
+    a wait whose session has no live process is `abandoned-process`,
+    whatever the other sessions of the host do.
+
+Measured on myia-web2 (02/01): the entries of dead processes STAY in the
+folder (3 stale entries), which is what makes "this session's process is
+gone" a proof; `procStart` is a decimal string of 100-nanosecond units
+since 1601 (a JSON number would lose precision past 2^53); the `.key`
+sibling of each entry is never read; and `status` (busy / idle / absent)
+does NOT name an approval wait -- no such value was observed -- so it takes
+no part in the verdict. An absent entry is a death proof only when the
+registry covers every live client process of the host: an older client
+writes no file at all and would hide there -- then the per-host rule stands.
+
+Two corrections from the review of #6110 (myia-ai-01, 02/01), each reproduced
+before its fix:
+
+    a sub-agent writes under <session>/subagents/agent-<id>.jsonl and the
+    registry never names that file: paired with its own name, a sub-agent
+    frozen inside a LIVE session was classified `abandoned-process` and
+    recorded as dead (measured on ai-01: 84 of the 120 transcripts of the
+    seat are sub-agent files). The wait is paired with the folder above
+    `subagents`, the line names that owner (<project>/<session>/agent-<id>),
+    and the file name stays as the key.
+
+    the old Windows filter (node.exe + a command line holding "claude") also
+    counted the MCP servers of the seat, node.exe under ~/.claude/mcp-runtimes/
+    -- 26 of 43 "live clients" on ai-01: they can answer no wait, and counted
+    they kept the registry from ever covering the host. Both platforms now
+    share one rule (_is_client_process): the `claude` binary, or an
+    interpreter running the client's own script (claude-code/cli.js, or its
+    `claude` link).
+
+    a third correction (ai-01, 02/01): that rule cut the command line on the
+    spaces, but a REAL Windows line carries its quotes -- `"node"
+    "C:\\...\\claude-code\\cli.js"` and `"C:\\Program Files\\nodejs\\node.exe"
+    "...\\cli.js"` -- and a path holding a space was cut in two. The client was
+    read as "not a client", it left the table, and its wait was retired as
+    `abandoned-process` while the session was alive. The script is now looked
+    for in the whole line, and the tokens are compared without their quotes.
 """
 
 import argparse
@@ -264,6 +314,16 @@ RETENTION_DAYS = 30
 DEFAULT_STATE_DIR = Path.home() / ".roo-state-manager" / "detect-approval-stalls"
 DEFAULT_PROJECTS_ROOT = Path.home() / ".claude" / "projects"
 
+# --- client session registry (#6097) ------------------------------------------
+DEFAULT_SESSIONS_DIR = Path.home() / ".claude" / "sessions"
+# The registry's `procStart` and the process table's creation time come from
+# two different sources: measured on myia-web2 they agree to the millisecond
+# for one pid and are 0.4 s apart for another. The tolerance covers that
+# spread and stays far below any plausible pid-reuse window.
+PROC_START_TOLERANCE_S = 5.0
+# FILETIME: 100-nanosecond units since 1601-01-01 -> epoch seconds.
+FILETIME_EPOCH_OFFSET_S = 11644473600.0
+
 
 def _norm_ps_fraction(value):
     """PS `{0:o}` emits 7 fractional digits; fromisoformat on Python <= 3.10
@@ -272,19 +332,68 @@ def _norm_ps_fraction(value):
     return re.sub(r"(\.\d{6})\d+", r"\1", value)
 
 
-def _windows_rows(stdout):
-    """Parse `pid|iso-started` rows from the PowerShell enumeration.
+# The client script and its bin link, looked for in the WHOLE command line: a
+# real Windows line carries its quotes, and a path may hold a space
+# (`"C:\Program Files\nodejs\node.exe" "...\claude-code\cli.js"`). Splitting
+# the line on the spaces alone broke both and took the client out of the table.
+_CLIENT_SCRIPT_RE = re.compile(r"claude-code[\\/]cli\.js\b")
+_CLIENT_LINK_RE = re.compile(r"[\\/]claude(?:\.js|\.exe)?(?:[\"' ]|$)")
 
-    Returns the table, or None when a row could not be dated: an unreadable
+
+def _is_client_process(name, command_line):
+    """Is this process a Claude Code CLIENT? One rule for both platforms.
+
+    A client is the `claude` binary, or an interpreter running the client's own
+    script (`claude-code/cli.js`, or its bin link `claude`). Nothing else is a
+    session. Measured ai-01 02/01: 26 of the 43 "live clients" of that seat were
+    MCP servers -- `node.exe` running `.../.claude/mcp-runtimes/<server>/cli.js`
+    -- taken by the old filters because their path holds `.claude` (Windows) or
+    the word `claude` (POSIX). A server can never answer an approval wait, and
+    counted as a client it kept the registry from ever covering the host, so a
+    session that had closed cleanly went on being announced as frozen.
+
+    The command line is a REAL one, and it carries its quotes: Windows writes
+    `"node" "C:\\...\\claude-code\\cli.js"` and `"C:\\Program Files\\nodejs\\
+    node.exe" "...\\cli.js"`. Splitting the line on the spaces alone left the
+    quotes attached to the tokens, and a path holding a space was cut in two:
+    the client went out of the table, and its wait was retired as
+    `abandoned-process`. The script is therefore looked for in the WHOLE line,
+    and every token is compared with its quotes stripped.
+    """
+    low = (command_line or "").lower()
+    if "--ant-search-server" in low:
+        return False  # the IDE's search helper: the same binary, not a session
+    tokens = [t.strip('"') for t in low.split(None, 2)]
+    exe = (name or "").strip().strip('"').lower() or (os.path.basename(tokens[0]) if tokens else "")
+    if exe in ("claude", "claude.exe"):
+        return True
+    if tokens:
+        parts = tokens[0].replace("\\", "/").split("/")
+        if "claude" in parts[:-1]:
+            return True  # the native install runs .../share/claude/versions/<version>
+    if _CLIENT_SCRIPT_RE.search(low):
+        return True  # `node .../@anthropic-ai/claude-code/cli.js`: the client itself
+    return bool(_CLIENT_LINK_RE.search(low))  # `node /usr/local/bin/claude`: its bin link
+
+
+def _windows_rows(stdout):
+    """Parse `pid|started|name|command line` rows from the PowerShell enumeration.
+
+    Returns the CLIENT rows, or None when a row could not be dated: an unreadable
     row would read as "no live process" downstream and mass-classify waits
     as dead (the module's own rule: enumeration failure is None, never []).
     A stdout that printed something but no row is the same failure -- rc=0
     with an unusable payload used to skip every line silently and hand back
     [] (#4397 follow-up W1).
+
+    A row that is not a client (an MCP server, the IDE search helper) is
+    dropped in silence: that is the rule, not a failure. A table left empty
+    this way is a real answer -- no live client on the host.
     """
     out = []
     dropped = 0
     printed = False
+    dated = 0
     for line in stdout.splitlines():
         line = line.strip()
         if not line:
@@ -292,9 +401,12 @@ def _windows_rows(stdout):
         printed = True
         if "|" not in line:
             continue
-        pid, started = line.split("|", 1)
+        pid, started, name, command_line = (line.split("|", 3) + ["", ""])[:4]
         ts = parse_ts(_norm_ps_fraction(started))
         if ts is not None:
+            dated += 1
+            if (name or command_line) and not _is_client_process(name, command_line):
+                continue
             out.append({"pid": pid, "started": ts.timestamp()})
         else:
             dropped += 1
@@ -302,10 +414,10 @@ def _windows_rows(stdout):
         print(f"WARNING: {dropped} process row(s) with an unparseable start time "
               f"-- liveness unknown, every wait keeps signalling", file=sys.stderr)
         return None
-    if printed and not out:
+    if printed and not dated:
         # Nothing printed at all stays a legitimate empty table (a scheduled
-        # tick on a seat with no live session); output without a single row is
-        # an enumeration that cannot be trusted.
+        # tick on a seat with no live session); output without a single dated
+        # row is an enumeration that cannot be trusted.
         print("WARNING: process enumeration printed output but not one "
               "'pid|started' row -- liveness unknown, every wait keeps signalling",
               file=sys.stderr)
@@ -314,18 +426,25 @@ def _windows_rows(stdout):
 
 
 def _windows_processes():
-    """[(pid, start_epoch)] for live Claude Code processes (Windows).
+    """[(pid, start_epoch)] for live Claude Code CLIENT processes (Windows).
 
-    claude.exe is the current native build; older npm installs run the CLI
-    through node.exe, kept only when the command line names it -- a bare
-    node.exe (an MCP host, a build) must not count as a live session.
+    The query keeps every `claude.exe` and every `node.exe`; `_is_client_process`
+    decides which ones are sessions. `claude.exe` is the current native build;
+    older npm installs run the CLI through node.exe -- and so does every MCP
+    server, which must not count as a live session.
+
+    The IDE's search helper is the same binary under another name -- measured
+    myia-web2 02/01: two rows `claude.exe rg --ant-search-server`, each a
+    child of a client pid. A helper is not a session and can never answer an
+    approval wait, yet it is long-lived: counted, it kept every later wait
+    "possibly alive" on any seat that had used the IDE search.
     """
     script = (
         "Get-CimInstance Win32_Process | "
-        "Where-Object { ($_.Name -eq 'claude.exe') -or "
-        "($_.Name -eq 'node.exe' -and $_.CommandLine -like '*claude*') } | "
+        "Where-Object { ($_.Name -eq 'claude.exe') -or ($_.Name -eq 'node.exe') } | "
         "ForEach-Object { if ($_.CreationDate) { "
-        "'{0}|{1:o}' -f $_.ProcessId, $_.CreationDate.ToUniversalTime() } }"
+        "'{0}|{1:o}|{2}|{3}' -f $_.ProcessId, $_.CreationDate.ToUniversalTime(), "
+        "$_.Name, ($_.CommandLine -replace '[|\\r\\n]+', ' ') } }"
     )
     proc = subprocess.run(
         ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
@@ -337,7 +456,12 @@ def _windows_processes():
 
 
 def _posix_processes(now_ts):
-    """[(pid, start_epoch)] from `ps -eo pid=,etimes=,args=` (Linux/macOS)."""
+    """[(pid, start_epoch)] from `ps -eo pid=,etimes=,args=` (Linux/macOS).
+
+    Same client rule as Windows (`_is_client_process`): the old test -- the
+    word `claude` anywhere in the command line -- took every MCP server
+    installed under `~/.claude/`.
+    """
     proc = subprocess.run(["ps", "-eo", "pid=,etimes=,args="],
                           capture_output=True, text=True, timeout=60)
     if proc.returncode != 0:
@@ -349,8 +473,8 @@ def _posix_processes(now_ts):
         if len(parts) < 3:
             continue
         pid, etimes, args = parts
-        if "claude" not in args.lower():
-            continue
+        if not _is_client_process(None, args):
+            continue  # an MCP server or the IDE search helper: not a session
         try:
             out.append({"pid": pid, "started": now_ts - float(etimes)})
         except ValueError:
@@ -415,6 +539,165 @@ def liveness_of(record, processes):
     return "alive" if any(p["started"] <= ts for p in processes) else "dead"
 
 
+# --- per-session liveness (#6097) ---------------------------------------------
+#
+# The per-host rule above proves DEATH only: "no live Claude process older
+# than the wait" says nothing about WHICH session froze. On a seat with
+# several open sessions there is always one, so a session stopped on purpose
+# kept announcing itself as frozen (reported 01/01 on myia-po-2025: a lane
+# stopped its session in the middle of a `sleep 40`).
+#
+# The client keeps one file per running process -- ~/.claude/sessions/<pid>.json
+# -- carrying the session it drives (`sessionId`) and the start of its process
+# (`procStart`). The pairing is therefore READ, not guessed. Measured on
+# myia-web2 (02/01): the entries of dead processes STAY in the folder (3
+# stale entries), which is what makes "this session's process is gone" a
+# proof rather than a guess; the `.key` sibling of each entry is never read;
+# and `status` (busy / idle / absent) does NOT name an approval wait -- no
+# such value was observed -- so it takes no part in the verdict.
+
+
+def sessions_dir_path():
+    """Folder holding the client session registry (None disables it)."""
+    override = os.environ.get("STALL_DETECTOR_SESSIONS_DIR")
+    if override:
+        if override.strip().lower() in ("off", "none", "0"):
+            return None
+        return Path(override)
+    return DEFAULT_SESSIONS_DIR
+
+
+def _proc_start_epoch(raw):
+    """Epoch seconds from the registry's `procStart` (Windows FILETIME).
+
+    The client writes it as a decimal STRING of 100-nanosecond units since
+    1601-01-01: a JSON number would lose precision past 2^53. Measured
+    myia-web2 02/01: the value lands on the process table's CreationDate to
+    the millisecond for one pid and 0.4 s away for another.
+    """
+    if raw is None:
+        return None
+    try:
+        filetime = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    return filetime / 1e7 - FILETIME_EPOCH_OFFSET_S
+
+
+def client_sessions(sessions_dir):
+    """The client session registry: one entry per running client process.
+
+    Returns a list of {"pid", "session_id", "started", "path"}, or None when
+    the registry cannot be read (absent folder, no usable entry). None means
+    "this client keeps no registry" -- never "no session runs".
+
+    Only `<pid>.json` is read; the `.key` sibling next to it holds key
+    material and is never opened.
+    """
+    if sessions_dir is None:
+        return None
+    directory = Path(sessions_dir)
+    try:
+        files = sorted(directory.glob("*.json"))
+    except OSError as exc:
+        print(f"WARNING: cannot list the session registry ({exc}) -- the "
+              f"per-host rule stands", file=sys.stderr)
+        return None
+    entries = []
+    for path in files:
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                payload = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        pid = payload.get("pid")
+        session_id = payload.get("sessionId")
+        if pid is None or not session_id:
+            continue
+        entries.append({"pid": str(pid), "session_id": str(session_id),
+                        "started": _proc_start_epoch(payload.get("procStart")),
+                        "path": path})
+    return entries or None
+
+
+def _registry_describes_live(registry, processes):
+    """Does the registry describe a process that is alive right now?
+
+    A registry left behind by a client that stopped updating it would call
+    every session dead -- the loudest possible wrong answer. When nothing it
+    describes is alive, it is not trusted: the per-host rule stands.
+    """
+    for entry in registry:
+        if entry["started"] is None:
+            continue
+        for proc in processes:
+            if str(proc["pid"]) != entry["pid"]:
+                continue
+            if abs(proc["started"] - entry["started"]) <= PROC_START_TOLERANCE_S:
+                return True
+    return False
+
+
+def _registry_is_complete(registry, processes):
+    """Does the registry cover every live client process of this host?
+
+    Only then is an ABSENT session a death proof. A client older than the
+    registry writes no file at all, and that session would hide there -- then
+    the per-host rule stands.
+    """
+    for proc in processes:
+        described = False
+        for entry in registry:
+            if str(proc["pid"]) != entry["pid"] or entry["started"] is None:
+                continue
+            if abs(proc["started"] - entry["started"]) <= PROC_START_TOLERANCE_S:
+                described = True
+                break
+        if not described:
+            return False
+    return True
+
+
+def session_liveness(session_id, registry, processes, wait_ts=None):
+    """'alive' | 'dead' | 'unknown' for ONE session, from the registry.
+
+    alive:   one of the session's entries names a live process, the pid was
+             not reused, and that process predates the wait.
+    dead:    the registry names this session and NONE of its entries does --
+             or the registry covers every live client process of the host and
+             does not name this session at all.
+    unknown: the registry cannot be read, is not backed by a live process,
+             cannot date a live pid of this session, or does not cover every
+             live client process -- the per-host rule stands.
+
+    A session resumed in a new process has two entries (the old one stays
+    behind): the session is alive if ANY of them is.
+    """
+    if registry is None or processes is None:
+        return "unknown"
+    if not _registry_describes_live(registry, processes):
+        return "unknown"  # stale registry: today's per-host rule
+    entries = [e for e in registry if e["session_id"] == session_id]
+    if not entries:
+        return "dead" if _registry_is_complete(registry, processes) else "unknown"
+    undatable = False
+    for entry in entries:
+        proc = next((p for p in processes if str(p["pid"]) == entry["pid"]), None)
+        if proc is None:
+            continue  # that process is gone; a later entry may still be alive
+        if entry["started"] is None:
+            undatable = True  # a live pid that cannot be dated: no proof either way
+            continue
+        if abs(proc["started"] - entry["started"]) > PROC_START_TOLERANCE_S:
+            continue  # reused pid: not this session's process
+        if wait_ts is not None and proc["started"] > wait_ts + PROC_START_TOLERANCE_S:
+            continue  # born after the wait: this process cannot have created it
+        return "alive"
+    return "unknown" if undatable else "dead"
+
+
 def state_dir_path():
     override = os.environ.get("STALL_DETECTOR_STATE_DIR")
     return Path(override) if override else DEFAULT_STATE_DIR
@@ -468,8 +751,25 @@ def save_classified(state_dir, entries, now=None):
         return False
 
 
+def _owner_session_id(path):
+    """The session that OWNS a transcript file.
+
+    A sub-agent writes its transcript under `<session>/subagents/agent-<id>.jsonl`:
+    the file's stem (`agent-<id>`) is not a session the client registry ever
+    names, so pairing the wait with it retired a wait of a LIVE parent session
+    (measured ai-01 02/01: 84 of the 120 transcripts of that workspace modified
+    in 7 days are sub-agents, and the review of #6110 measured the wait
+    disappearing from the signal). The owner is the folder above `subagents`;
+    every other transcript owns itself.
+    """
+    parent = path.parent
+    if parent.name == "subagents":
+        return parent.parent.name
+    return path.stem
+
+
 def detect(root, min_minutes, tools, active_hours, hook_log=None, as_json=False,
-           live_procs=_AUTO, state_dir=None):
+           live_procs=_AUTO, state_dir=None, sessions_dir=_AUTO):
     """Scan every session JSONL under root whose mtime falls in the active window.
 
     The active window is a cheap pre-filter, NOT a liveness proof (#4311). A
@@ -483,7 +783,9 @@ def detect(root, min_minutes, tools, active_hours, hook_log=None, as_json=False,
 
     live_procs: _AUTO reads this host's process table; a list (possibly empty)
     overrides it; None means "host cannot tell". state_dir holds the once-only
-    classifications (#4243 detector facet).
+    classifications (#4243 detector facet). sessions_dir: _AUTO reads the
+    client's session registry (the default folder, and only on a real host
+    run); a Path reads that folder; None reads nothing (#6097).
     """
     hook_index = _saw.load_hook_log([Path(hook_log)])[0] if hook_log else None
     seam = os.environ.get("STALL_DETECTOR_LIVE_PROCESSES")
@@ -500,6 +802,17 @@ def detect(root, min_minutes, tools, active_hours, hook_log=None, as_json=False,
               "table -- liveness unknown, every wait keeps signalling",
               file=sys.stderr)
         processes = None
+    # #6097: the client session registry, read only when the process table is
+    # there to pair it with (the registry names live processes) and only on a
+    # real host run -- an injected table (test seam) must not pick up the
+    # host's own sessions.
+    registry = None
+    if processes is not None:
+        if sessions_dir is _AUTO:
+            if live_procs is _AUTO:
+                registry = client_sessions(sessions_dir_path())
+        elif sessions_dir is not None:
+            registry = client_sessions(sessions_dir)
     cutoff = now_utc().timestamp() - active_hours * 3600
     threshold_s = min_minutes * 60
 
@@ -520,7 +833,17 @@ def detect(root, min_minutes, tools, active_hours, hook_log=None, as_json=False,
             print(f"WARNING: unreadable {path}: {exc}", file=sys.stderr)
             continue
         session_id = path.stem
+        # A sub-agent's transcript is filed under the session that owns it:
+        # the stem (`agent-<id>`) is not a session the registry ever names.
+        owner_session = _owner_session_id(path)
         project = path.parent.name
+        # A sub-agent's file sits under <project>/<session>/subagents/: the
+        # label must name the session that OWNS it, or the operator cannot
+        # tell which session froze (the file name alone says nothing).
+        owner = ""
+        if project == "subagents":
+            owner = path.parent.parent.name
+            project = path.parent.parent.parent.name
         # The transcript's last cwd names the workspace the session worked in
         # (git common dir -> worktree marker -> final segment: see
         # _workspace_from_cwd). None when the transcript never carried a cwd
@@ -551,13 +874,24 @@ def detect(root, min_minutes, tools, active_hours, hook_log=None, as_json=False,
                 state = "abandoned"
             else:
                 state = adjudicate_state(record, session_id, hook_index)
-                if state == "waiting-suspected" and liveness_of(record, processes) == "dead":
-                    # No live process existed when this wait began: its session
-                    # is gone, nobody will ever answer (#4243 detector facet).
-                    state = "abandoned-process"
+                if state == "waiting-suspected":
+                    # #6097: the session first, the host second. The registry
+                    # pairs the wait with the process that drives ITS session
+                    # -- the session that owns the file, a parent for a
+                    # sub-agent; the per-host rule is the fallback when it
+                    # cannot tell. The stem stays for the display and the key.
+                    verdict = session_liveness(owner_session, registry, processes,
+                                               started.timestamp() if started else None)
+                    if verdict == "dead" or (verdict == "unknown" and
+                                             liveness_of(record, processes) == "dead"):
+                        # No live process existed when this wait began: its
+                        # session is gone, nobody will ever answer (#4243
+                        # detector facet, sharpened per session by #6097).
+                        state = "abandoned-process"
             stalls.append({
                 "session": session_id,
                 "project": project,
+                "owner": owner,
                 "workspace": workspace,
                 "since": record["ts"],
                 "age_min": round(age_s / 60, 1),
@@ -609,7 +943,8 @@ def detect(root, min_minutes, tools, active_hours, hook_log=None, as_json=False,
                  if totals["already_classified"] else ""))
         for s in stalls:
             chain = " [sidechain]" if s["sidechain"] else ""
-            print(f"  {s['age_min']:>8.1f} min  {s['state']:<18} {s['project']}/{s['session'][:8]}"
+            owner = f"{s['owner']}/" if s.get("owner") else ""
+            print(f"  {s['age_min']:>8.1f} min  {s['state']:<18} {s['project']}/{owner}{s['session'][:8]}"
                   f"{chain}  {s['tool']}: {s['command']}")
             print(f"            waiting since {s['since']}")
     return totals, stalls
@@ -728,7 +1063,8 @@ def build_note_content(stalls, workspace):
              f"(plus ancienne: {stalls[0]['age_min']:.0f} min)"]
     for s in stalls[:NOTE_STALL_LINES]:
         chain = " [sidechain]" if s["sidechain"] else ""
-        lines.append(f"- {s['project']}/{s['session'][:8]}{chain} {s['tool']} "
+        owner = f"{s['owner']}/" if s.get("owner") else ""
+        lines.append(f"- {s['project']}/{owner}{s['session'][:8]}{chain} {s['tool']} "
                      f"depuis {s['since']}: {s['command']}")
     if len(stalls) > NOTE_STALL_LINES:
         lines.append(f"- ... +{len(stalls) - NOTE_STALL_LINES} autre(s)")
@@ -1340,6 +1676,204 @@ def selftest():
             finally:
                 del os.environ["STALL_DETECTOR_LIVE_PROCESSES"]
 
+        # 14. #6097: per-session liveness, read from the client session
+        #     registry (~/.claude/sessions/<pid>.json). The reported case: a
+        #     lane stopped session A on purpose while session B stayed open --
+        #     the per-host rule saw "a live process older than the wait" and
+        #     kept announcing A as frozen for a whole day.
+        with tempfile.TemporaryDirectory() as reg_tmp:
+            reg_root = Path(reg_tmp)
+            for proj in ("proj-i", "proj-j"):
+                (reg_root / proj).mkdir(parents=True)
+            wait_ts = base - timedelta(hours=3)
+            for proj, session in (("proj-i", "sess-a"), ("proj-j", "sess-b")):
+                (reg_root / proj / f"{session}.jsonl").write_text(
+                    _rec("assistant", [_tool_use(f"t-{session}", "Bash", "sleep 40")],
+                         iso(wait_ts), f"a-{session}") + "\n", encoding="utf-8")
+            old = (wait_ts - timedelta(hours=2)).timestamp()   # born before the wait
+            later = (wait_ts + timedelta(hours=1)).timestamp()  # born after it
+
+            def registry(name, entries):
+                """A registry folder: (pid, session_id, start_epoch) per entry."""
+                folder = reg_root / f"reg-{name}"
+                folder.mkdir()
+                for pid, session, epoch in entries:
+                    # The client's shape: procStart is a decimal STRING of
+                    # 100-nanosecond units since 1601 (a JSON number would lose
+                    # precision past 2^53).
+                    filetime = ("" if epoch is None else
+                                str(int(round((epoch + FILETIME_EPOCH_OFFSET_S) * 1e7))))
+                    (folder / f"{pid}.json").write_text(json.dumps({
+                        "pid": pid, "sessionId": session, "procStart": filetime,
+                        "status": "busy"}), encoding="utf-8")
+                return folder
+
+            def run(name, table, entries=(), folder=None, root=None):
+                return detect(root or reg_root, 10.0, list(DEFAULT_TOOLS), 168.0,
+                              live_procs=table,
+                              state_dir=reg_root / f"state-{name}",
+                              sessions_dir=folder if folder is not None
+                              else registry(name, entries))
+
+            b_live = {"pid": "501", "started": old}
+
+            # a) The reported case: A stopped on purpose (its entry stays, its
+            #    pid is gone), B open and older than the wait. Today's rule
+            #    keeps A signalling; the registry retires it.
+            t_a, s_a = run("a", [b_live], [("500", "sess-a", old),
+                                           ("501", "sess-b", old)])
+            by = {s["session"]: s["state"] for s in s_a}
+            assert by == {"sess-a": "abandoned-process",
+                           "sess-b": "waiting-suspected"}, by
+            assert t_a["waiting"] == 1 and t_a["abandoned_process"] == 1, t_a
+
+            # b) The same wait with A's OWN process alive: still a signal. The
+            #    dead entry of the previous pid does not hide the live one.
+            t_b, s_b = run("b", [{"pid": "502", "started": old}, b_live],
+                           [("500", "sess-a", old), ("502", "sess-a", old),
+                            ("501", "sess-b", old)])
+            by = {s["session"]: s["state"] for s in s_b}
+            assert by == {"sess-a": "waiting-suspected",
+                           "sess-b": "waiting-suspected"}, by
+            assert t_b["waiting"] == 2 and t_b["abandoned_process"] == 0, t_b
+
+            # c) No registry (older client, or the folder is gone): today's
+            #    answer, unchanged -- the per-host rule alone.
+            t_c, s_c = run("c", [b_live], folder=reg_root / "no-such-folder")
+            assert t_c["waiting"] == 2 and t_c["abandoned_process"] == 0, t_c
+            assert {s["state"] for s in s_c} == {"waiting-suspected"}, s_c
+
+            # d) A reused pid is not proof: A's entry names 501, but the 501
+            #    alive today was born long after A's process.
+            t_d, s_d = run("d", [{"pid": "501", "started": later},
+                                 {"pid": "502", "started": old}],
+                           [("501", "sess-a", old), ("502", "sess-b", old)])
+            by = {s["session"]: s["state"] for s in s_d}
+            assert by == {"sess-a": "abandoned-process",
+                           "sess-b": "waiting-suspected"}, by
+
+            # e) A stale registry (nothing it describes is alive) is not
+            #    trusted: today's rule stands.
+            t_e, s_e = run("e", [b_live], [("500", "sess-a", old)])
+            assert t_e["waiting"] == 2 and t_e["abandoned_process"] == 0, t_e
+            assert {s["state"] for s in s_e} == {"waiting-suspected"}, s_e
+
+            # f) An absent session is a death proof ONLY when the registry
+            #    covers every live client process of the host. Here a live
+            #    process is NOT described (an older client writes no file):
+            #    today's rule stands.
+            t_f, s_f = run("f", [{"pid": "501", "started": old},
+                                 {"pid": "900", "started": old}],
+                           [("501", "sess-b", old)])
+            assert t_f["waiting"] == 2 and t_f["abandoned_process"] == 0, t_f
+            assert {s["state"] for s in s_f} == {"waiting-suspected"}, s_f
+
+            # g) Full coverage: every live process is described, so a session
+            #    the registry does not name has no live process.
+            t_g, s_g = run("g", [b_live], [("501", "sess-b", old)])
+            by = {s["session"]: s["state"] for s in s_g}
+            assert by == {"sess-a": "abandoned-process",
+                           "sess-b": "waiting-suspected"}, by
+            assert t_g["waiting"] == 1 and t_g["abandoned_process"] == 1, t_g
+
+            # h) A process born AFTER the wait cannot have created it: the
+            #    session was resumed in another process.
+            t_h, s_h = run("h", [{"pid": "503", "started": later}, b_live],
+                           [("503", "sess-a", later), ("501", "sess-b", old)])
+            by = {s["session"]: s["state"] for s in s_h}
+            assert by == {"sess-a": "abandoned-process",
+                           "sess-b": "waiting-suspected"}, by
+
+            # i) A live pid the registry cannot date is no proof either way.
+            t_i, s_i = run("i", [{"pid": "504", "started": old}, b_live],
+                           [("504", "sess-a", None), ("501", "sess-b", old)])
+            assert t_i["waiting"] == 2 and t_i["abandoned_process"] == 0, t_i
+
+            # j) The registry reader: only `<pid>.json` is opened, the `.key`
+            #    sibling is never touched, and an unusable entry is skipped.
+            folder = registry("j", [("505", "sess-a", old)])
+            (folder / "505.deadbeef.key").write_text("not-a-registry", encoding="utf-8")
+            (folder / "broken.json").write_text("{not json", encoding="utf-8")
+            (folder / "list.json").write_text("[]", encoding="utf-8")
+            (folder / "nosession.json").write_text(
+                json.dumps({"pid": "506", "procStart": "1"}), encoding="utf-8")
+            entries = client_sessions(folder)
+            assert [e["session_id"] for e in entries] == ["sess-a"], entries
+            assert entries[0]["pid"] == "505" and entries[0]["started"] is not None
+            assert abs(entries[0]["started"] - old) < 0.001, entries[0]
+            assert client_sessions(reg_root / "no-such-folder") is None
+            assert client_sessions(None) is None
+
+            # k) Review of #6110 (ai-01, 02/01): a sub-agent frozen inside a
+            #    LIVE session. Its transcript is filed under the parent's
+            #    folder and its stem (`agent-x1`) names no session the registry
+            #    knows; paired with the stem under full coverage, the wait of
+            #    a live session was retired as dead and never signalled again.
+            #    The wait belongs to the session that OWNS the file.
+            sub_root = reg_root / "sub"   # outside the tree of cases a) to j)
+            sub_file = sub_root / "proj-k" / "sess-k" / "subagents" / "agent-x1.jsonl"
+            sub_file.parent.mkdir(parents=True)
+            sub_file.write_text(
+                _rec("assistant", [_tool_use("t-agent", "Bash", "sleep 40")],
+                     iso(wait_ts), "a-agent", sidechain=True) + "\n", encoding="utf-8")
+            assert _owner_session_id(sub_file) == "sess-k"
+            assert _owner_session_id(reg_root / "proj-i" / "sess-a.jsonl") == "sess-a"
+            t_k, s_k = run("k", [b_live], [("501", "sess-k", old)], root=sub_root)
+            assert {s["session"]: s["state"] for s in s_k} == {
+                "agent-x1": "waiting-suspected"}, s_k
+            assert t_k["waiting"] == 1 and t_k["abandoned_process"] == 0, t_k
+
+            # l) The same file once the parent's process is gone, another
+            #    session of the host being alive: the wait is abandoned.
+            t_l, s_l = run("l", [b_live], [("500", "sess-k", old),
+                                           ("501", "sess-z", old)], root=sub_root)
+            assert {s["session"]: s["state"] for s in s_l} == {
+                "agent-x1": "abandoned-process"}, s_l
+            assert t_l["waiting"] == 0 and t_l["abandoned_process"] == 1, t_l
+
+            # m) The client rule of the process table: an MCP server is not a
+            #    session (ai-01, 02/01: 26 of the 43 "live clients" of that
+            #    seat were `node.exe` under `.claude\mcp-runtimes`).
+            for name, command_line, want in (
+                ("claude.exe", r"C:\Users\x\AppData\Local\Programs\claude\claude.exe", True),
+                ("claude.exe", r"C:\Users\x\claude.exe rg --ant-search-server", False),
+                ("node.exe", r"node C:\Users\x\.claude\mcp-runtimes\playwright\cli.js", False),
+                ("node.exe", r"node C:\Users\x\.claude\mcp-runtimes\searxng\cli.js", False),
+                ("node.exe", r"node C:\Users\x\.vscode\extensions\anthropic.claude-code-2.1.358\dist\extension.js", False),
+                ("node.exe", r"node C:\Users\x\npm\node_modules\@anthropic-ai\claude-code\cli.js", True),
+                (None, "/usr/local/bin/claude --dangerously-skip-permissions", True),
+                (None, "node /usr/local/bin/claude", True),
+                (None, "/home/x/.local/share/claude/versions/2.1.358", True),
+                (None, "node /home/x/.claude/mcp-runtimes/searxng/cli.js", False),
+                (None, "node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js", True),
+                (None, "/opt/claude/claude rg --ant-search-server", False),
+                # A REAL Windows line carries its quotes (ai-01, 02/01): the
+                # quoted shim and the quoted `Program Files` interpreter were
+                # read as "not a client", and a live session left the table.
+                ("node.exe", r'"node" "C:\Users\x\npm\node_modules\@anthropic-ai\claude-code\cli.js"', True),
+                ("node.exe", r'"C:\Program Files\nodejs\node.exe" "C:\Users\x\npm\node_modules\@anthropic-ai\claude-code\cli.js"', True),
+                ("node.exe", r'"node" "--max-old-space-size=8192" "C:\Users\x\npm\node_modules\@anthropic-ai\claude-code\cli.js" --resume', True),
+                ("node.exe", r'"node" "C:\Users\x\.claude\mcp-runtimes\searxng\cli.js"', False),
+                (None, '"/usr/local/bin/claude" --dangerously-skip-permissions', True),
+            ):
+                assert _is_client_process(name, command_line) is want, (name, command_line)
+            # The Windows row parser drops the non-clients; a table left empty
+            # that way is a real answer (no live client), and a row it cannot
+            # date is still "unknown", never [].
+            rows = _windows_rows(
+                "10|2026-12-31T12:00:00.0000000Z|claude.exe|C:\\x\\claude.exe\n"
+                "11|2026-12-31T12:00:01.0000000Z|node.exe|node C:\\x\\.claude\\mcp-runtimes\\searxng\\cli.js\n"
+                "12|2026-12-31T12:00:02.0000000Z|claude.exe|C:\\x\\claude.exe rg --ant-search-server\n")
+            assert [r["pid"] for r in rows] == ["10"], rows
+            servers_only = _windows_rows(
+                "11|2026-12-31T12:00:01.0000000Z|node.exe|node C:\\x\\.claude\\mcp-runtimes\\searxng\\cli.js\n")
+            assert servers_only == [], servers_only
+            assert _windows_rows("") == []
+            err_undated = io.StringIO()
+            with contextlib.redirect_stderr(err_undated):
+                assert _windows_rows("11|not-a-date|claude.exe|C:\\x\\claude.exe\n") is None
+            assert "unparseable start time" in err_undated.getvalue()
+
         # 10. Dashboard signal (#4243 attendu 3): waiting stalls reach the lane
         #     dashboard through the bots' JSON-RPC path -- initialize ->
         #     initialized -> tools/call, idempotent messageId, redacted content.
@@ -1506,9 +2040,17 @@ def selftest():
     print("             blocks keep it waiting; a wait older than")
     print("             every live process is classified dead ONCE and never")
     print("             re-signalled, while a live older process keeps the signal")
-    print("             and an unreadable process table stays conservative;")
-    print("             dashboard signal gated to waiting stalls, best-effort, and")
-    print("             failed by a server-side isError (SSE framing tolerated).")
+    print("             and an unreadable process table stays conservative; a")
+    print("             wait is paired with ITS session's process through the")
+    print("             client registry (a stopped session is retired even next")
+    print("             to a live one, a reused pid or a resumed process is not")
+    print("             proof of life, and an absent or stale registry falls")
+    print("             back to the per-host rule); a sub-agent's wait is paired")
+    print("             with the session that owns the file, and only the client")
+    print("             processes enter the table (MCP servers and the IDE search")
+    print("             helper never do); dashboard signal gated to waiting stalls,")
+    print("             best-effort, and failed by a server-side isError (SSE")
+    print("             framing tolerated).")
     return EXIT_CLEAN
 
 
@@ -1531,6 +2073,13 @@ def main():
                              "(#4214): PATH and PATH.1 are indexed, a marker at/after "
                              "the tool_use means the command executes (transcript lag), "
                              "no marker means approval wait suspected")
+    parser.add_argument("--sessions-dir", type=Path, default=None, metavar="PATH",
+                        help="client session registry pairing each live process "
+                             "with its session (#6097): the folder holding one "
+                             "<pid>.json per running client process (default: "
+                             "~/.claude/sessions, or STALL_DETECTOR_SESSIONS_DIR; "
+                             "the env value 'off' disables it -- the per-host "
+                             "rule then stands alone)")
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     parser.add_argument("--dashboard", action="store_true",
                         help="append a WARN note to the lane dashboard when WAITING "
@@ -1565,7 +2114,9 @@ def main():
         sys.exit(EXIT_ERROR)
     tools = [t.strip() for t in args.tools.split(",") if t.strip()] or list(DEFAULT_TOOLS)
     totals, stalls = detect(root, args.min_minutes, tools, args.active_hours,
-                            hook_log=args.hook_log, as_json=args.json)
+                            hook_log=args.hook_log, as_json=args.json,
+                            sessions_dir=args.sessions_dir if args.sessions_dir
+                            else _AUTO)
     if args.dashboard:
         bearer = args.dashboard_bearer or os.environ.get("MCP_PROXY_BEARER")
         if not bearer:
