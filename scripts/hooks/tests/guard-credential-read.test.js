@@ -2510,6 +2510,26 @@ const p6c = project(j5);
 noSentinel("noms longs JSON", p6c);
 check("  ... les noms longs sortent aussi d'un JSON", LONG_NAMES.every((n) => p6c.stdout.includes("env." + n)) && !TOKEN_KEYS.some((n) => p6c.stdout.includes(n)), p6c.stdout);
 
+// 6 ter. Une forme de jeton ANCREE reste masquee, meme quand le nom est fait
+// de mots en majuscules : l'exemption « nom en mots » (#5047) ne vaut que pour
+// le BLOC GENERIQUE de 24+ caracteres. Empilee sur les deux familles, elle
+// annulait les formes ancrees (myia-web2, 02/01/2027, #6115).
+const ANCHORED_KEYS = [
+  "AKIAABCDEFGHIJKLMNOP",     // forme exacte d'un identifiant de cle AWS
+  "MY_AKIAABCDEFGHIJKLMNOP",  // la meme, collee dans un nom a prefixe
+  "ghp_ABCDEFGHIJKLMNOP",     // forme ancree gh[pousr]_
+  "MY_xoxb-ABCDEFGHIJKLMNOP", // forme ancree xox[baprs]-
+  "MY_eyJhbGciOiJIUzI1NiJ9",  // forme ancree eyJ (JWT)
+];
+const ORDINARY_LONG = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
+const d3 = writeFixture("anchored-names.env", ANCHORED_KEYS.concat([ORDINARY_LONG]).map((n) => n + "=" + SENTINELS[0]).join("\n") + "\n");
+const p6d = project(d3);
+check("projection dotenv, formes ancrees : exit 0", p6d.code === 0, p6d.stderr);
+noSentinel("formes ancrees", p6d);
+for (const n of ANCHORED_KEYS) check("  ... une forme ancree reste masquee (" + n.slice(0, 8) + "…)", !p6d.stdout.includes(n), p6d.stdout);
+check("  ... un nom long ordinaire reste imprime", p6d.stdout.split("\n").includes(ORDINARY_LONG), p6d.stdout);
+check("  ... et les formes ancrees sont comptees", /# 1 nom\(s\), 5 non imprimable/.test(p6d.stdout), p6d.stdout);
+
 // 7. Fichier absent : exit 1, message sans contenu.
 const p7 = project(path.join(TMP, "absent.env"));
 check("projection d'un absent : exit 1", p7.code === 1 && p7.stdout === "");

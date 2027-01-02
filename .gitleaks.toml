@@ -22,7 +22,7 @@ paths = ['''(^|/)mcps/external/github/[A-Z]+\.md$''']
 # Key-shaped strings are the POINT of these files; path-allowlisting (precise
 # file paths, not whole dirs) keeps the gate red on real secrets elsewhere.
 [[allowlists]]
-description = "Test fixtures with fake key literals (roo-state-manager, sk-agent)"
+description = "Test fixtures with fake key literals (roo-state-manager, sk-agent, hooks)"
 paths = [
     '''(^|/)mcps/internal/servers/roo-state-manager/src/services/__tests__/ConfigNormalizationService\.test\.ts$''',
     '''(^|/)mcps/internal/servers/roo-state-manager/src/services/task-indexer/__tests__/EmbeddingValidator\.test\.ts$''',
@@ -30,6 +30,10 @@ paths = [
     '''(^|/)mcps/internal/servers/roo-state-manager/tests/unit/tools/roosync/compare-config\.test\.ts$''',
     '''(^|/)mcps/internal/servers/sk-agent/test_sk_agent_schemas\.py$''',
     '''(^|/)tests/servers/jupyter-mcp-server/config\.json$''',
+    # The guard's own suite holds key-shaped NAMES on purpose: the point of
+    # the file is that such a name is masked (#6115). The names are built, not
+    # real keys -- but the scanner cannot tell, and the path is precise.
+    '''(^|/)scripts/hooks/tests/guard-credential-read\.test\.js$''',
 ]
 
 # scripts/review/call-sk-agent.ps1:144 — the literal fallback string

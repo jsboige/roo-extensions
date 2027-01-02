@@ -13470,8 +13470,15 @@ const NAME_RE = /^[A-Za-z_][A-Za-z0-9_.@/-]{0,63}$/;
 // Une forme de jeton est testee sur le NOM ENTIER et ancre : `sk-...` en tete,
 // un bloc de 32+ caracteres sans separateur ailleurs. Sans l'ancre, un jeton
 // prefixe (`sk-MA-VALEUR-123`) passait comme nom.
-const SECRET_SHAPE_RE = new RegExp(
-  "^(?:.*(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|xox[baprs]-[A-Za-z0-9-]{8,}|AKIA[0-9A-Z]{12,}|eyJ[A-Za-z0-9_-]{10,})|[A-Fa-f0-9]{24,}|[A-Za-z0-9+/_-]{24,})$"
+// Les deux familles sont tenues apart (#6115) : l'exemption « nom en mots »
+// (#5047) ne vaut que pour le BLOC GENERIQUE. Empilee sur les deux, elle
+// annulait aussi les formes ancrees -- une cle AWS collee dans un nom
+// (`MY_AKIA...`) redevenait affichable.
+const SECRET_SHAPE_ANCHORED_RE = new RegExp(
+  "^(?:.*(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|xox[baprs]-[A-Za-z0-9-]{8,}|AKIA[0-9A-Z]{12,}|eyJ[A-Za-z0-9_-]{10,}))$"
+);
+const SECRET_SHAPE_GENERIC_RE = new RegExp(
+  "^([A-Fa-f0-9]{24,}|[A-Za-z0-9+/_-]{24,})$"
 );
 const VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 // Un nom de variable long est fait de mots en majuscules separes par `_`
@@ -13481,7 +13488,10 @@ const VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const WORDS_NAME_RE = /^[A-Z]{1,20}[0-9]{0,4}[A-Z]{0,10}(?:_(?:[A-Z]{1,20}[0-9]{0,4}[A-Z]{0,10}|[0-9]{1,4}[A-Z]{0,10}))+$/;
 
 function tokenShaped(name) {
-  return SECRET_SHAPE_RE.test(name) && !WORDS_NAME_RE.test(name);
+  // Une forme ancree masque toujours ; l'exemption « nom en mots » ne
+  // concerne que le bloc generique de 24+ caracteres (#6115).
+  if (SECRET_SHAPE_ANCHORED_RE.test(name)) return true;
+  return SECRET_SHAPE_GENERIC_RE.test(name) && !WORDS_NAME_RE.test(name);
 }
 
 function printableName(name) {

@@ -1238,6 +1238,10 @@ Dernier filet : toute ligne de sortie qui porterait une forme de jeton (`sk-…`
 `github_pat_…`, `xox…`, `AKIA…`, `eyJ…`, hex ou base64 ≥24 car.) est retirée avant impression.
 Un nom long fait de mots en majuscules séparés par `_` (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`) n'est pas
 un jeton : il s'imprime.
+Les deux familles sont tenues apart (#6115) : l'exemption « nom en mots » ne vaut que pour le
+**bloc générique** de 24 caractères ou plus. Une forme **ancrée** (`sk-`, `gh[pousr]_`,
+`github_pat_`, `xox[baprs]-`, `AKIA`, `eyJ`) masque **toujours**, même collée dans un nom à
+mots (`MY_AKIA…` : un identifiant de clé AWS collé dans un nom de variable reste masqué).
 Le compte final (`# N nom(s), M non imprimable(s), aucune valeur affichee`) est imprimé à chaque
 fois ; la borne `PROJECTION_LINES` (400) est signalée quand elle tronque.
 
