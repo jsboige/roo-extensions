@@ -119,6 +119,14 @@ before its fix:
     share one rule (_is_client_process): the `claude` binary, or an
     interpreter running the client's own script (claude-code/cli.js, or its
     `claude` link).
+
+    a third correction (ai-01, 02/01): that rule cut the command line on the
+    spaces, but a REAL Windows line carries its quotes -- `"node"
+    "C:\\...\\claude-code\\cli.js"` and `"C:\\Program Files\\nodejs\\node.exe"
+    "...\\cli.js"` -- and a path holding a space was cut in two. The client was
+    read as "not a client", it left the table, and its wait was retired as
+    `abandoned-process` while the session was alive. The script is now looked
+    for in the whole line, and the tokens are compared without their quotes.
 """
 
 import argparse
@@ -324,6 +332,14 @@ def _norm_ps_fraction(value):
     return re.sub(r"(\.\d{6})\d+", r"\1", value)
 
 
+# The client script and its bin link, looked for in the WHOLE command line: a
+# real Windows line carries its quotes, and a path may hold a space
+# (`"C:\Program Files\nodejs\node.exe" "...\claude-code\cli.js"`). Splitting
+# the line on the spaces alone broke both and took the client out of the table.
+_CLIENT_SCRIPT_RE = re.compile(r"claude-code[\\/]cli\.js\b")
+_CLIENT_LINK_RE = re.compile(r"[\\/]claude(?:\.js|\.exe)?(?:[\"' ]|$)")
+
+
 def _is_client_process(name, command_line):
     """Is this process a Claude Code CLIENT? One rule for both platforms.
 
@@ -335,23 +351,29 @@ def _is_client_process(name, command_line):
     the word `claude` (POSIX). A server can never answer an approval wait, and
     counted as a client it kept the registry from ever covering the host, so a
     session that had closed cleanly went on being announced as frozen.
+
+    The command line is a REAL one, and it carries its quotes: Windows writes
+    `"node" "C:\\...\\claude-code\\cli.js"` and `"C:\\Program Files\\nodejs\\
+    node.exe" "...\\cli.js"`. Splitting the line on the spaces alone left the
+    quotes attached to the tokens, and a path holding a space was cut in two:
+    the client went out of the table, and its wait was retired as
+    `abandoned-process`. The script is therefore looked for in the WHOLE line,
+    and every token is compared with its quotes stripped.
     """
     low = (command_line or "").lower()
     if "--ant-search-server" in low:
         return False  # the IDE's search helper: the same binary, not a session
-    tokens = low.split(None, 2)
-    exe = (name or "").strip().lower() or (os.path.basename(tokens[0]) if tokens else "")
+    tokens = [t.strip('"') for t in low.split(None, 2)]
+    exe = (name or "").strip().strip('"').lower() or (os.path.basename(tokens[0]) if tokens else "")
     if exe in ("claude", "claude.exe"):
         return True
     if tokens:
         parts = tokens[0].replace("\\", "/").split("/")
         if "claude" in parts[:-1]:
             return True  # the native install runs .../share/claude/versions/<version>
-    script = tokens[1] if len(tokens) > 1 else ""
-    base = os.path.basename(script)
-    if base in ("claude", "claude.exe", "claude.js"):
-        return True  # `node /usr/local/bin/claude`: the bin link of the same script
-    return "claude-code" in script and base == "cli.js"
+    if _CLIENT_SCRIPT_RE.search(low):
+        return True  # `node .../@anthropic-ai/claude-code/cli.js`: the client itself
+    return bool(_CLIENT_LINK_RE.search(low))  # `node /usr/local/bin/claude`: its bin link
 
 
 def _windows_rows(stdout):
@@ -1825,6 +1847,14 @@ def selftest():
                 (None, "node /home/x/.claude/mcp-runtimes/searxng/cli.js", False),
                 (None, "node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js", True),
                 (None, "/opt/claude/claude rg --ant-search-server", False),
+                # A REAL Windows line carries its quotes (ai-01, 02/01): the
+                # quoted shim and the quoted `Program Files` interpreter were
+                # read as "not a client", and a live session left the table.
+                ("node.exe", r'"node" "C:\Users\x\npm\node_modules\@anthropic-ai\claude-code\cli.js"', True),
+                ("node.exe", r'"C:\Program Files\nodejs\node.exe" "C:\Users\x\npm\node_modules\@anthropic-ai\claude-code\cli.js"', True),
+                ("node.exe", r'"node" "--max-old-space-size=8192" "C:\Users\x\npm\node_modules\@anthropic-ai\claude-code\cli.js" --resume', True),
+                ("node.exe", r'"node" "C:\Users\x\.claude\mcp-runtimes\searxng\cli.js"', False),
+                (None, '"/usr/local/bin/claude" --dangerously-skip-permissions', True),
             ):
                 assert _is_client_process(name, command_line) is want, (name, command_line)
             # The Windows row parser drops the non-clients; a table left empty
