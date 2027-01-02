@@ -231,6 +231,28 @@ jonction ou lien symbolique, dans `node_modules` ou ailleurs —, nomme les prem
 réécriture (délier, recompter, retirer). Le cas où la cible n'est pas lisible depuis la commande
 passe avec un avertissement, jamais avec un refus : [`worktree-remove-guard.md`](worktree-remove-guard.md).
 
+## L'outil `EnterWorktree` enferme toute la session (po-2028, 30/12/2026 → 02/01/2027)
+
+`EnterWorktree` est un outil du harnais Claude Code, différent de `git worktree add` : il déplace **la
+session entière** dans le worktree, et elle y reste jusqu'à `ExitWorktree`, d'un cycle de cron au
+suivant. Tant qu'elle y est, toute commande git qui vise le clone principal ou un autre worktree est
+refusée :
+
+> This session is isolated in the worktree `<chemin>`, but this command runs git outside it, in the
+> shared checkout or another worktree (`<dépôt>`). Refusing to run it […]
+
+Effet mesuré : la session de `myia-po-2028:roo-extensions` y est entrée le 30/12 à 12:55Z pour un seul
+grain. Au cycle du 02/01 elle s'est déclarée `[BLOCKED]` : son pré-vol (pull et sous-module du clone
+principal) ne pouvait plus tourner. Ce refus n'est ni une panne ni une permission à demander au user.
+
+- **Pour un grain : `git worktree add`, puis `git -C <worktree> …`.** La session reste au clone
+  principal et le cycle suivant démarre normalement.
+- **Session déjà enfermée** : `ToolSearch("select:ExitWorktree")`, puis `ExitWorktree(action: "keep")`.
+  Elle revient au répertoire d'origine et rien n'est supprimé. Jamais `"remove"` : le retrait passe par
+  la procédure de la règle, jonctions déliées d'abord.
+- **L'outil répond qu'aucune session de worktree n'est active** : il ne connaît que les entrées faites
+  dans la session en cours. Rapporter sa réponse telle quelle ; ne pas contourner le refus.
+
 ## Balayage (ancrage b)
 
 Le tick Maintenance signale à l'agent **propriétaire** les worktrees sans session vivante depuis
