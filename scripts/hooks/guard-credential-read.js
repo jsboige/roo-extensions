@@ -3635,6 +3635,47 @@ function envHit(kind) {
   return { kind: kind, name: "", typed: "" };
 }
 
+// Les regions citees d'un texte PowerShell : [{ from, to, value }] ou `from`
+// et `to` bornent le CONTENU (hors guillemets). Un alias de cmdlet lu DANS
+// un litteral plus long n'est pas une commande : le libelle
+// `'--- parent dir of RSM env:'` contient `dir` (alias de Get-ChildItem) ;
+// pris pour un verbe, il rendait le lecteur `Env:` et le libelle etait
+// refuse a tort (#5912, mesure po-2024 du 01/01). Un litteral dont le
+// contenu EST le nom du cmdlet reste un nom de commande (`"Get-ChildItem"
+// Env:`) : la comparaison est faite sur le contenu ENTIER, pas sur le
+// fragment trouve.
+function psQuotedRegions(text) {
+  const out = [];
+  const n = text.length;
+  let i = 0;
+  while (i < n) {
+    const c = text[i];
+    if (c !== "'" && c !== '"') { i += 1; continue; }
+    let j = i + 1;
+    while (j < n) {
+      if (text[j] === c) {
+        if (c === "'" && text[j + 1] === "'") { j += 2; continue; }
+        break;
+      }
+      if (c === '"' && text[j] === "`") { j += 2; continue; }
+      j += 1;
+    }
+    const end = j < n ? j : n;
+    out.push({ from: i + 1, to: end, value: text.slice(i + 1, end) });
+    i = end + 1;
+  }
+  return out;
+}
+
+// La region citee qui contient `index`, null si l'index est hors litteral.
+function psQuotedRegionAt(regions, index) {
+  for (const r of regions) {
+    if (index >= r.from && index < r.to) return r;
+    if (r.from > index) break;
+  }
+  return null;
+}
+
 const PS_ENV_CMDLET_RE = /\b(Get-ItemPropertyValue|Get-ItemProperty|Get-ChildItem|Get-Item|Get-Content|gci|gp|gi|gc|cat|type|dir|ls)\b/gi;
 const PS_ENV_CMDLET_KIND = {
   "get-itempropertyvalue": "value",
@@ -4787,6 +4828,7 @@ function scanPsEnvText(source) {
   let budget = 4 * text.length + 65536;
   let sharedFacts = null;
   let reachable = null;
+  let quoted = null;
   const registryReachable = () => {
     if (reachable === null) reachable = envRegistryReachable(text);
     return reachable;
@@ -4794,6 +4836,12 @@ function scanPsEnvText(source) {
   while ((m = PS_ENV_CMDLET_RE.exec(text)) !== null) {
     const kind = PS_ENV_CMDLET_KIND[m[1].toLowerCase()];
     if (!kind) continue;
+    // Un alias lu DANS un litteral plus long n'est pas une commande (#5912) :
+    // le litteral ne commande pas la lecture du lecteur `Env:`. Un litteral
+    // dont le contenu est le nom du cmdlet reste un nom de commande.
+    if (quoted === null) quoted = psQuotedRegions(text);
+    const q = psQuotedRegionAt(quoted, m.index);
+    if (q !== null && q.value.trim().toLowerCase() !== m[0].toLowerCase()) continue;
     const from = m.index + m[0].length;
     let namesOnly = false;
     let regEnd = from;

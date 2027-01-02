@@ -3517,6 +3517,19 @@ Sous Bash, `reg query HKCU\Environment` **non cité** n'est pas une lecture : ba
 l'antislash avant `reg.exe` (qui reçoit `HKCUEnvironment` et échoue). La forme réelle est citée,
 `reg query 'HKCU\Environment'` — refusée. Le corpus de test garde la forme non citée comme passe.
 
+### Un littéral n'est pas une commande (#5912, volet `env-label`)
+
+Un alias de cmdlet lu **dans** un littéral plus long n'est pas un verbe : le libellé
+`'--- parent dir of RSM env:'` contient `dir` (alias de `Get-ChildItem`) ; pris pour un verbe,
+il commandait la lecture du lecteur `Env:` et le libellé était **refusé à tort**
+(`env-process`) — mesure po-2024 du 01/01. Deux règles en découlent :
+
+- un littéral dont le contenu **est** le nom du verbe reste un nom de commande
+  (`"Get-ChildItem" Env:` est refusé) ;
+- un vrai lecteur s'écrit `Env:` ou `Env:\` **au début de l'opérande** : `Get-ChildItem 'Env:'`,
+  `Get-ChildItem "Env:$n"` et `Get-ChildItem 'Env:*'` restent refusés, et la lecture **affichée**
+  d'une variable au nom de secret aussi.
+
 ### La règle
 
 - **Un affichage de toutes les valeurs** est refusé ; **une lecture nommée** dont le nom ne ressemble

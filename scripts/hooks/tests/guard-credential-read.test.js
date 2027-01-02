@@ -8947,6 +8947,39 @@ check(
   r5912.stderr
 );
 
+// --- #5912 (volet env-label) : un libelle qui FINIT par `env:` n'est pas le
+// lecteur Env: ---
+//
+// Mesure po-2024 du 01/01 : le libelle `'--- parent dir of RSM env:'` etait
+// refuse (`env-process`). Cause : le libelle CONTIENT `dir`, alias de
+// Get-ChildItem ; pris pour un verbe, il commandait la lecture du lecteur
+// `Env:`. Un litteral plus long qu'un alias n'est pas une commande.
+//
+// A garder refuse (un test chacun, comme demande par ai-01) : l'operande
+// cite `Env:`, l'operande cite dynamique, le joker cite, et la lecture
+// AFFICHEE d'une variable au nom de secret.
+const D5912_LABEL_DENY = [
+  ["operande cite 'Env:'", "Get-ChildItem 'Env:'"],
+  ["operande cite dynamique \"Env:$n\"", 'Get-ChildItem "Env:$n"'],
+  ["operande cite joker 'Env:*'", "Get-ChildItem 'Env:*'"],
+  ["lecture affichee d'une variable au nom de secret", "Write-Host $env:GITHUB_TOKEN"],
+  ["nom de commande cite", '"Get-ChildItem" Env:'],
+];
+for (const [name, command] of D5912_LABEL_DENY) {
+  deny("#5912 libelle : refuse " + name, "PowerShell", { command });
+}
+const D5912_LABEL_PASS = [
+  ["libelle seul", "'--- parent dir of RSM env:'"],
+  ["libelle dans un puits d'affichage", "Write-Host '--- parent dir of RSM env:'"],
+  ["libelle sans env:", "'--- env-like files in RSM dir (names, size, time only):'"],
+  ["libelle contenant l'alias ls", "'ls env:'"],
+  ["libelle contenant l'alias dir", "'dir env:'"],
+  ["libelle contenant l'alias gc", "'gc env:'"],
+];
+for (const [name, command] of D5912_LABEL_PASS) {
+  pass("#5912 libelle : passe " + name, "PowerShell", { command });
+}
+
 const D5912_SH = [
   ["reg query cle citee", "reg query 'HKCU" + BS + "Environment'"],
   ["reg query cle citee machine", "reg query '" + MACHKEY + "'"],
