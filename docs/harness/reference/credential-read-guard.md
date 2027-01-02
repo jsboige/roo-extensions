@@ -1236,6 +1236,8 @@ Le même script s'exécute hors hook : `--project <fichier>`. Contrat de sortie,
 
 Dernier filet : toute ligne de sortie qui porterait une forme de jeton (`sk-…`, `gh[pousr]_…`,
 `github_pat_…`, `xox…`, `AKIA…`, `eyJ…`, hex ou base64 ≥24 car.) est retirée avant impression.
+Un nom long fait de mots en majuscules séparés par `_` (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`) n'est pas
+un jeton : il s'imprime.
 Le compte final (`# N nom(s), M non imprimable(s), aucune valeur affichee`) est imprimé à chaque
 fois ; la borne `PROJECTION_LINES` (400) est signalée quand elle tronque.
 
