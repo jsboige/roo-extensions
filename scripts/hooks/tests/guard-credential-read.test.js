@@ -8980,6 +8980,22 @@ const D5912_LABEL_DENY = [
   ["chaine donnee a Start-Process", "Start-Process powershell -ArgumentList '-c','dir env:'"],
   ["nom de commande cite avec son module", "& 'Microsoft.PowerShell.Management\\Get-ChildItem' env:"],
   ["apostrophe echappee hors chaine", "Write-Host l`'ordre; dir env:"],
+  // --- le litteral est SEUL sur sa ligne, mais l'enonce n'y commence pas, ou
+  //     un groupe encore ouvert prend sa valeur (2e revue ai-01 du 02/01) ---
+  ["valeur affectee a la ligne suivante", "$c =\n'$n = 1; dir env:'\niex $c"],
+  ["valeur affectee, commentaire apres le signe", "$c = # note\n'$n = 1; dir env:'\niex $c"],
+  ["tableau sur plusieurs lignes", "$c = @(\n'$n = 1; dir env:'\n)\n$c | iex"],
+  ["groupe donne a iex", "iex (\n'$n = 1; dir env:'\n)"],
+  ["bloc dont la sortie est executee", "& {\n'$n = 1; dir env:'\n} | iex"],
+  ["groupe ouvert, puis un point-virgule", "& { 1; '$n = 1; dir env:'\n} | iex"],
+  ["fonction qui rend la chaine", "function f {\n'$n = 1; dir env:'\n}\niex (f)"],
+  ["valeur d'un if", "$c = if ($true) {\n'$n = 1; dir env:'\n}\niex $c"],
+  ["accent grave en fin de ligne", "iex `\n'$n = 1; dir env:'"],
+  ["operateur + en fin de ligne", "$c = 'a; ' +\n'$n = 1; dir env:'\niex $c"],
+  ["operateur -f en fin de ligne", "$c = '{0}' -f\n'$n = 1; dir env:'\niex $c"],
+  ["virgule en fin de ligne", "$a = 'x',\n'$n = 1; dir env:'\niex $a[1]"],
+  ["transtypage en fin de ligne", "$c = [string]\n'$n = 1; dir env:'\niex $c"],
+  ["appel & en fin de ligne", "&\n'$n = 1; dir env:'"],
   // --- le verbe est le PREMIER MOT du contenu : la chaine peut etre un corps
   //     de commande, elle n'est donc pas levee ---
   ["verbe premier mot : ls", "'ls env:'"],
@@ -8992,6 +9008,10 @@ const D5912_LABEL_PASS = [
   ["libelle seul", "'--- parent dir of RSM env:'"],
   ["libelle dans un puits d'affichage", "Write-Host '--- parent dir of RSM env:'"],
   ["libelle suivi d'un point-virgule", "'--- parent dir of RSM env:'; Get-Date"],
+  ["libelle entre deux lignes", "Get-Date\n'--- parent dir of RSM env:'\nGet-Date"],
+  ["libelle apres une variable", "$d = 'D:\\x'\nGet-ChildItem $d -Force\n'--- parent dir of RSM env:'\nGet-Acl $d"],
+  ["libelle apres un groupe referme", "Get-Item 'D:\\x' | ForEach-Object { $_.Name }\n'--- parent dir of RSM env:'"],
+  ["libelle apres une ligne commentee", "$d = 1 # note\n'--- parent dir of RSM env:'"],
   ["libelle sans env:", "'--- env-like files in RSM dir (names, size, time only):'"],
   ["libelle contenant l'alias ls (pas premier mot)", "'--- ls env:'"],
   ["libelle contenant l'alias dir (pas premier mot)", "'--- dir env:'"],

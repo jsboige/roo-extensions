@@ -2382,11 +2382,14 @@ function prefixDefineWord(text, i) {
 // La carte est calculee UNE FOIS par texte (lineaire) ; les chaines sont
 // sautees d'un bloc (elles ne sont pas du code), les commentaires aussi, et
 // l'accent grave escape le caractere suivant. `bad[i]` vaut 1 si l'un des
-// caracteres `(){}$` a ete vu au niveau code AVANT la position `i`.
+// caracteres `(){}$` a ete vu au niveau code AVANT la position `i`. Le bit 2
+// s'y ajoute (`bad[i]` vaut 3) tant qu'un groupe est encore OUVERT en `i` :
+// l'enonce qui y commence rend sa valeur au groupe, pas a l'ecran (#5912).
 function prefixGroupMap(text, frames) {
   const n = text.length;
   const bad = new Uint8Array(n);
   let seen = 0;
+  let depth = 0;
   let i = 0;
   let k = 0;
   while (i < n) {
@@ -2401,7 +2404,9 @@ function prefixGroupMap(text, frames) {
     bad[i] = seen;
     const c = text[i];
     if (c === "(" || c === ")" || c === "{" || c === "}" || c === "$") {
-      seen = 1;
+      if (c === "(" || c === "{") depth += 1;
+      else if (c !== "$" && depth > 0) depth -= 1;
+      seen = depth > 0 ? 3 : 1;
       i += 1;
       continue;
     }
@@ -2427,7 +2432,7 @@ function prefixGroupMap(text, frames) {
     // necessairement celle qu'on croit (`Set-Alias echo iex; echo 'x; gc X'`
     // AFFICHE le fichier -- a mesurer). Le prefixe devient douteux.
     if (/[A-Za-z]/.test(c) && (i === 0 || !/[\w.\-:]/.test(text[i - 1]))) {
-      if (prefixDefineWord(text, i)) seen = 1;
+      if (prefixDefineWord(text, i)) seen |= 1;
     }
     i += 1;
   }
@@ -2548,23 +2553,46 @@ function displayStatementTail(text, str) {
 
 // #5912 (volet `env-label`, revue ai-01 du 02/01, rx#6124) : l'ENONCE fait du
 // LITTERAL SEUL s'affiche, comme `Write-Output` le ferait : rien de son
-// contenu n'execute. La chaine est donc un argument litteral d'affichage, sans
-// commande devant elle.
-//   - la tete de l'enonce est VIDE (aucun mot devant la chaine) ;
-//   - `&` devant l'enonce reste une INVOCATION (l'appel operateur), pas un
-//     affichage : `& '…'` tente d'executer la chaine comme un nom de commande ;
+// contenu n'execute. Il faut pour cela :
+//   - la tete de l'enonce VIDE (aucun mot devant la chaine) ;
+//   - la chaine hors d'une sous-expression (`$( … )` est du code) ;
+//   - aucun groupe encore OUVERT devant l'enonce : dans `$c = @(` / `iex (` /
+//     `function f {`, un litteral seul sur sa ligne est la VALEUR du groupe,
+//     et cette valeur peut etre executee ensuite ;
+//   - un enonce qui COMMENCE vraiment la : au debut du texte, apres un `;`, ou
+//     apres une ligne finie (`endsStatement`) : un `$c =`, un `&` ou un accent
+//     grave en fin de ligne se poursuit sur la ligne du litteral ;
 //   - la queue ne reprend pas la sortie (`displayStatementTail`).
-// Bornee par la meme regle que l'appel d'affichage : la chaine ne doit pas
-// etre dans une sous-expression (`$( … )` est du code).
-function bareLiteralStatement(text, str, frames, at) {
+// Une variable ou un groupe REFERME devant l'enonce n'y change rien : c'est la
+// difference avec l'appel d'affichage, dont la commande peut etre redefinie.
+function bareLiteralStatement(text, str, frames, bad, at) {
   if (subExpressionBefore(text, str, frames, at)) return false;
   const start = statementStartBefore(text, str.start, frames);
   if (start < 0) return false;
-  // l'appel operateur precede l'enonce : ce n'est pas un affichage
-  if (start > 0 && text[start - 1] === "&") return false;
-  // la tete de l'enonce doit etre VIDE : l'enonce est fait du litteral seul
   if (text.slice(start, str.start).trim() !== "") return false;
+  if (bad[start] & 2) return false;
+  if (!endsStatement(text, start)) return false;
   return displayStatementTail(text, str);
+}
+
+// Un operateur binaire en fin de ligne attend son operande a la ligne suivante.
+const PS_OPERATOR_TAIL_RE =
+  /(?:^|[^\w\-])-(?:f|is|isnot|as|and|or|xor|band|bor|bxor|shl|shr|[ic]?(?:join|split|replace|eq|ne|gt|ge|lt|le|like|notlike|match|notmatch|contains|notcontains|in|notin))$/i;
+
+// L'enonce PRECEDENT est-il fini en `start` ? Oui au debut du texte et apres un
+// `;` ; apres une fin de ligne, seulement si le dernier caractere utile ferme
+// un mot, une chaine ou un groupe, et si ce mot n'est pas un operateur. Tout le
+// reste (`=`, `,`, `+`, `&`, l'accent grave, `]` d'un transtypage) vaut refus.
+function endsStatement(text, start) {
+  const limit = Math.max(0, start - DISPLAY_WINDOW);
+  let j = start - 1;
+  while (j >= limit && /\s/.test(text[j])) j -= 1;
+  if (j < 0) return true;
+  if (j < limit) return false;
+  if (text[j] === ";") return true;
+  if (!/[\r\n]/.test(text.slice(j + 1, start))) return false;
+  if (!/[\w'")}]/.test(text[j])) return false;
+  return !PS_OPERATOR_TAIL_RE.test(text.slice(Math.max(0, j - 16), j + 1));
 }
 
 // --- #5331 (revue ai-01 du 30/12, rx#5989 point 2) : `sort` sous PowerShell -----
@@ -3699,7 +3727,7 @@ function psEnvVerbIsInert(text, at, frames, bad) {
   // le verbe est-il le PREMIER MOT du contenu ?
   if (/^\s*$/.test(text.slice(str.start + 1, at))) return false;
   if (displayCallStatement(text, str, frames, bad, at)) return true;
-  return bareLiteralStatement(text, str, frames, at);
+  return bareLiteralStatement(text, str, frames, bad, at);
 }
 
 const PS_ENV_CMDLET_RE = /\b(Get-ItemPropertyValue|Get-ItemProperty|Get-ChildItem|Get-Item|Get-Content|gci|gp|gi|gc|cat|type|dir|ls)\b/gi;

@@ -3529,6 +3529,10 @@ La règle est décidée par la **position** du littéral, jamais par le fait qu'
 - le littéral est **affiché** — rien de son contenu n'exécute — quand il est l'argument d'une
   commande d'affichage (`Write-Host`, `Write-Output`, `echo` ; règle #5331) **ou** quand
   l'énoncé est fait du littéral **seul** : il s'affiche alors, comme `Write-Output` le ferait ;
+- « seul » se juge sur l'énoncé, pas sur la ligne : un groupe encore ouvert devant lui (`$c = @(`,
+  `iex (`, `function f {`) en prend la valeur, et une ligne qui finit par `=`, `,`, `+`, `&`, un
+  accent grave ou un opérateur (`-f`, `-join`) se poursuit sur la suivante. Ces formes restent
+  **refusées** (24 formes mesurées le 02/01 : sans ces deux bornes, la règle les laissait passer) ;
 - le littéral est du **code** dans tous les autres cas : donné à `iex`, `Invoke-Expression`,
   `[scriptblock]::Create`, `Start-Process`, dans une sous-expression `$( … )`, ou cité comme nom
   de commande avec son module. Ces formes restent **refusées** (mesure ai-01 du 02/01, 24 formes
