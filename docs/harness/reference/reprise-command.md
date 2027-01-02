@@ -146,7 +146,7 @@ son mutant 46.
 | L'UUID nu de la session ne suffit pas (la valeur a la forme `claude-d--Dev-roo-extensions--<uuid>`) : `Task with ID '…' not found in cache` | 17/12, revue 6386103336 |
 | Sans `view_mode:"single"`, le mode est `chain` : tout le fil | 17/12 |
 | Trois compteurs différents : `total` de `messageRange`, `messageCount` de la liste, ligne `Messages:` du `view` | 4 635 contre 3 481 ; 13 / 11 / 11 |
-| `startIndex`/`endIndex` sont ignorés en silence : la lecture croit être bornée et rend le fil entier. Ne jamais les passer à `view` | revue 6384919225 |
+| `startIndex`/`endIndex` appartiennent à `summarize` : `view` les refuse et nomme `messageStart`/`messageEnd`. Ils étaient ignorés en silence jusqu'au 19/12 ; la commande n'a plus à le dire | ms#2248, re-mesuré le 02/01 |
 | `max_output_length` est un plafond dur, à borner, et il coupe la **fin**, celle que la reprise cherche | 17/12 : 10 messages / 1 800 caractères → dernier message coupé ; 3 messages / 5 000 → entier |
 
 **L'organe des sessions de la lane** (claudish#1830) se lance depuis un checkout claudish qui le porte.
