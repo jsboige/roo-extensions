@@ -3517,6 +3517,35 @@ Sous Bash, `reg query HKCU\Environment` **non cité** n'est pas une lecture : ba
 l'antislash avant `reg.exe` (qui reçoit `HKCUEnvironment` et échoue). La forme réelle est citée,
 `reg query 'HKCU\Environment'` — refusée. Le corpus de test garde la forme non citée comme passe.
 
+### Un littéral affiché n'est pas une commande (#5912, volet `env-label`)
+
+Un alias de cmdlet lu **dans** un littéral plus long n'est pas un verbe : le libellé
+`'--- parent dir of RSM env:'` contient `dir` (alias de `Get-ChildItem`) ; pris pour un verbe,
+il commandait la lecture du lecteur `Env:` et le libellé était **refusé à tort**
+(`env-process`) — mesure po-2024 du 01/01.
+
+La règle est décidée par la **position** du littéral, jamais par le fait qu'il soit cité :
+
+- le littéral est **affiché** — rien de son contenu n'exécute — quand il est l'argument d'une
+  commande d'affichage (`Write-Host`, `Write-Output`, `echo` ; règle #5331) **ou** quand
+  l'énoncé est fait du littéral **seul** : il s'affiche alors, comme `Write-Output` le ferait ;
+- « seul » se juge sur l'énoncé, pas sur la ligne : un groupe encore ouvert devant lui (`$c = @(`,
+  `iex (`, `function f {`) en prend la valeur, et une ligne qui finit par `=`, `,`, `+`, `&`, un
+  accent grave ou un opérateur (`-f`, `-join`) se poursuit sur la suivante. Ces formes restent
+  **refusées** (24 formes mesurées le 02/01 : sans ces deux bornes, la règle les laissait passer) ;
+- le littéral est du **code** dans tous les autres cas : donné à `iex`, `Invoke-Expression`,
+  `[scriptblock]::Create`, `Start-Process`, dans une sous-expression `$( … )`, ou cité comme nom
+  de commande avec son module. Ces formes restent **refusées** (mesure ai-01 du 02/01, 24 formes
+  des deux côtés) ;
+- **bornes** : le verbe doit être le **premier mot** du contenu — une chaîne dont le contenu
+  commence par un verbe *peut* être un corps de commande (`iex 'dir env:'`), elle n'est donc pas
+  levée, même affichée ; le verbe ne doit pas être dans une sous-expression (`$( … )` est du
+  code) ; la chaîne doit être au niveau du code.
+
+Un vrai lecteur s'écrit `Env:` ou `Env:\` **au début de l'opérande** : `Get-ChildItem 'Env:'`,
+`Get-ChildItem "Env:$n"` et `Get-ChildItem 'Env:*'` restent refusés, et la lecture **affichée**
+d'une variable au nom de secret aussi.
+
 ### La règle
 
 - **Un affichage de toutes les valeurs** est refusé ; **une lecture nommée** dont le nom ne ressemble
@@ -3563,6 +3592,12 @@ l'antislash avant `reg.exe` (qui reçoit `HKCUEnvironment` et échoue). La forme
   formes qui affichaient encore la valeur »).
 - Le refus de `Get-ItemPropertyValue <clé>` **sans** `-Name` (qui échoue en vrai, paramètre
   obligatoire) est un fail-closed assumé.
+- **Le lecteur `Env:` nu, famille « contenu »** (`gc`, `Get-Content`, `type`, `cat`) : dans le
+  modèle de la garde, seule la famille « enfants » (`dir`, `ls`, `gci`) lit le lecteur `Env:` —
+  la mesure du garde note que `Env:` nu **échoue** dans le shell pour la famille « contenu ».
+  `gc env:` et `'gc env:'` ne sont donc pas refusés (mesure du 02/01, vrai hook, identique sur
+  `main`). Étendre cette famille changerait aussi la forme **au niveau du code** : c'est une
+  décision de revue, pas du volet `env-label`.
 
 ### Mesures de validation (31/12)
 
