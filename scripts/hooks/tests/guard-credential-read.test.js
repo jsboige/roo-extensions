@@ -2510,6 +2510,55 @@ const p6c = project(j5);
 noSentinel("noms longs JSON", p6c);
 check("  ... les noms longs sortent aussi d'un JSON", LONG_NAMES.every((n) => p6c.stdout.includes("env." + n)) && !TOKEN_KEYS.some((n) => p6c.stdout.includes(n)), p6c.stdout);
 
+// 6 ter. Une forme de jeton PREFIXEE reste masquee ou qu'elle se trouve dans le
+// nom -- un mot devant, derriere, ou les deux --, meme quand le nom est fait de
+// mots en majuscules : l'exemption « nom en mots » (#5047) ne vaut que pour le
+// BLOC GENERIQUE de 24+ caracteres. Empilee sur les deux familles, elle annulait
+// les formes prefixees (myia-web2, 02/01/2027, #6115) ; ancoree en fin de nom,
+// la recherche les laissait refaire des qu'un mot suivait (revue ai-01, rx#6117).
+// Les formes sont assemblees par morceaux : un literal en forme de cle, meme
+// faux, fait rougir l'analyse de secrets de la CI sur toute la branche.
+const SHAPES = {
+  aws: "AK" + "IAABCDEFGHIJKLMNOP",
+  gh: "gh" + "p_ABCDEFGHIJKLMNOP",
+  pat: "github" + "_pat_ABCDEFGHIJKLMNOP",
+  slack: "xo" + "xb-ABCDEFGHIJKLMNOP",
+  jwt: "e" + "yJhbGciOiJIUzI1NiJ9",
+  sk: "s" + "k-ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+};
+const PREFIXED_KEYS = [
+  SHAPES.aws, // la forme exacte d'un identifiant de cle AWS
+  "MY_" + SHAPES.aws, // un mot devant
+  SHAPES.aws + "_BACKUP", // un mot derriere : l'ancre `$` la laissait passer
+  "PROD_" + SHAPES.aws + "_1", // un mot devant ET derriere
+  SHAPES.aws + "_KEY",
+  SHAPES.gh,
+  "MY_" + SHAPES.gh,
+  SHAPES.gh + "_TOKEN",
+  SHAPES.pat,
+  "MY_" + SHAPES.pat,
+  SHAPES.slack,
+  "MY_" + SHAPES.slack,
+  SHAPES.slack + "_WEBHOOK",
+  SHAPES.jwt,
+  "MY_" + SHAPES.jwt,
+  SHAPES.jwt + "_HEADER",
+  SHAPES.sk,
+  "MY_" + SHAPES.sk,
+  SHAPES.sk + "_FALLBACK",
+];
+const d3 = writeFixture("anchored-names.env", PREFIXED_KEYS.concat(LONG_NAMES).map((n) => n + "=" + SENTINELS[0]).join("\n") + "\n");
+const p6d = project(d3);
+check("projection dotenv, formes prefixees : exit 0", p6d.code === 0, p6d.stderr);
+noSentinel("formes prefixees", p6d);
+for (const n of PREFIXED_KEYS) check("  ... une forme prefixee reste masquee (" + n.slice(0, 8) + "…)", !p6d.stdout.includes(n), p6d.stdout);
+for (const n of LONG_NAMES) check("  ... un nom long ordinaire reste imprime (" + n.slice(0, 12) + "…)", p6d.stdout.split("\n").includes(n), p6d.stdout);
+check("  ... et les formes prefixees sont comptees", new RegExp("# " + LONG_NAMES.length + " nom\\(s\\), " + PREFIXED_KEYS.length + " non imprimable").test(p6d.stdout), p6d.stdout);
+const j6 = writeFixture("anchored-names.json", JSON.stringify({ env: Object.fromEntries(PREFIXED_KEYS.concat(LONG_NAMES).map((n) => [n, SENTINELS[0]])) }));
+const p6e = project(j6);
+noSentinel("formes prefixees JSON", p6e);
+check("  ... les formes prefixees ne sortent pas plus d'un JSON", !PREFIXED_KEYS.some((n) => p6e.stdout.includes(n)) && LONG_NAMES.every((n) => p6e.stdout.includes("env." + n)), p6e.stdout);
+
 // 7. Fichier absent : exit 1, message sans contenu.
 const p7 = project(path.join(TMP, "absent.env"));
 check("projection d'un absent : exit 1", p7.code === 1 && p7.stdout === "");
