@@ -188,7 +188,7 @@ def _hash_forms(value):
     return forms
 
 
-def parse_env_file(text, ambiguous=None):
+def parse_env_file(text, ambiguous=None, derived=None):
     """Lignes `NOM=VALEUR` d'un fichier `.env` -> ([(nom, valeur)], lignes ignorees).
 
     Accepte `export ` devant le nom et les guillemets apparies (retires, valeur
@@ -196,6 +196,12 @@ def parse_env_file(text, ambiguous=None):
     `=` ou au nom invalide est comptee, jamais affichee. Une valeur non citee qui
     porte `#` rend une entree par forme (`_hash_forms`) ; son nom est ajoute a
     `ambiguous` quand cette liste est fournie.
+
+    `derived` : liste facultative ; y sont ajoutes les triplets
+    `(nom, forme entiere, forme coupee)` d'une valeur non citee qui porte `#`.
+    Une forme COUPEE n'est pas une valeur a part entiere : c'est la meme valeur,
+    tronquee par le chargeur. Elle ne doit donc pas etre lue comme un secret
+    trop court (#5917).
     """
     entries, skipped = [], 0
     for raw_line in text.splitlines():
@@ -223,6 +229,9 @@ def parse_env_file(text, ambiguous=None):
             values = _hash_forms(value)
             if ambiguous is not None and len(values) > 1:
                 ambiguous.append(name)
+            if derived is not None:
+                whole = values[0]
+                derived.extend((name, whole, cut) for cut in values[1:])
         else:
             values = [value]
         entries.extend((name, form) for form in values)
@@ -360,6 +369,11 @@ def load_secrets(args):
     ou une valeur qui porte un secret (mot de passe de DSN, parametre d'URL
     token/password, en-tete HTTP d'authentification) : un `PORT=3000` sinon
     caviarderait le corpus. Avec `--names`, chaque nom demande doit exister.
+
+    Une forme COUPEE d'une valeur non citee qui porte `#` (le chargeur peut
+    tronquer la valeur au `#`) et trop courte pour etre masquee seule est dite
+    `forme derivee trop courte` — jamais `valeur trop courte`, qui accuserait le
+    secret lui-meme, et jamais une erreur : la valeur entiere est masquee.
     """
     secrets, notes, sources = [], [], []
     wanted = split_names(args.names)
@@ -368,8 +382,9 @@ def load_secrets(args):
     seen, ambiguous = set(), []
     for raw_path in args.secrets_file or []:
         path = os.path.abspath(os.path.expanduser(raw_path))
+        derived = []
         try:
-            entries, skipped = parse_env_file(read_keyring_text(path), ambiguous)
+            entries, skipped = parse_env_file(read_keyring_text(path), ambiguous, derived)
         except (OSError, UnicodeDecodeError, ValueError) as exc:
             raise ConfigError(f"trousseau illisible : {path} ({type(exc).__name__})")
         if not entries:
@@ -379,6 +394,7 @@ def load_secrets(args):
         if skipped:
             notes.append(f"{path} : {skipped} ligne(s) sans NOM=VALEUR lisible, ignoree(s)")
         sources.append(f"file:{path}")
+        cut_of = {(name, cut): whole for name, whole, cut in derived}
         for name, value in entries:
             seen.add(name)
             if wanted is not None and name not in wanted:
@@ -389,6 +405,20 @@ def load_secrets(args):
                 notes.append(
                     f"{name} : nom sans KEY/TOKEN/SECRET/PASS/CRED/AUTH et hors noms "
                     "standard, non masquee (--names pour l'imposer)")
+                continue
+            whole = cut_of.get((name, value))
+            if whole is not None and len(value) < MIN_SECRET_LEN:
+                # Forme COUPEE d'une valeur qui porte `#` : le chargeur peut
+                # tronquer la valeur au `#`. La forme coupee est trop courte pour
+                # etre masquee seule — ce n'est PAS un secret trop court : la
+                # valeur entiere est masquee, et nommer la variable ne doit pas
+                # arreter le geste (#5917).
+                if any(kept_value == whole for _, kept_value in secrets):
+                    notes.append(f"{name} : forme derivee trop courte (< {MIN_SECRET_LEN}), "
+                                 "non masquee — la valeur entiere est masquee")
+                else:
+                    notes.append(f"{name} : forme derivee trop courte (< {MIN_SECRET_LEN}), "
+                                 "non masquee — la valeur entiere n'est pas masquee non plus")
                 continue
             offer_with_derived(secrets, notes, name, value, explicit=wanted is not None)
     if wanted is not None:
