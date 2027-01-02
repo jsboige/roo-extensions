@@ -2511,6 +2511,13 @@ function displayCallStatement(text, str, frames, bad, at) {
   head += text.slice(p, str.start);
   if (!DISPLAY_CALL_RE.test(head)) return false;
   // condition 5 : la queue
+  return displayStatementTail(text, str);
+}
+
+// La QUEUE de l'enonce apres la chaine : rien ne peut-il reprendre sa sortie
+// ? (condition 5 de `displayCallStatement`). Facteur commun a l'appel de
+// commande d'affichage et a l'enonce fait du litteral seul.
+function displayStatementTail(text, str) {
   const limit = Math.min(text.length, str.end + 1 + DISPLAY_WINDOW);
   for (let i = str.end + 1; i < limit; i += 1) {
     const ch = text[i];
@@ -2537,6 +2544,27 @@ function displayCallStatement(text, str, frames, bad, at) {
     i += wm[0].length - 1;
   }
   return limit >= text.length;
+}
+
+// #5912 (volet `env-label`, revue ai-01 du 02/01, rx#6124) : l'ENONCE fait du
+// LITTERAL SEUL s'affiche, comme `Write-Output` le ferait : rien de son
+// contenu n'execute. La chaine est donc un argument litteral d'affichage, sans
+// commande devant elle.
+//   - la tete de l'enonce est VIDE (aucun mot devant la chaine) ;
+//   - `&` devant l'enonce reste une INVOCATION (l'appel operateur), pas un
+//     affichage : `& '…'` tente d'executer la chaine comme un nom de commande ;
+//   - la queue ne reprend pas la sortie (`displayStatementTail`).
+// Bornee par la meme regle que l'appel d'affichage : la chaine ne doit pas
+// etre dans une sous-expression (`$( … )` est du code).
+function bareLiteralStatement(text, str, frames, at) {
+  if (subExpressionBefore(text, str, frames, at)) return false;
+  const start = statementStartBefore(text, str.start, frames);
+  if (start < 0) return false;
+  // l'appel operateur precede l'enonce : ce n'est pas un affichage
+  if (start > 0 && text[start - 1] === "&") return false;
+  // la tete de l'enonce doit etre VIDE : l'enonce est fait du litteral seul
+  if (text.slice(start, str.start).trim() !== "") return false;
+  return displayStatementTail(text, str);
 }
 
 // --- #5331 (revue ai-01 du 30/12, rx#5989 point 2) : `sort` sous PowerShell -----
@@ -3635,45 +3663,43 @@ function envHit(kind) {
   return { kind: kind, name: "", typed: "" };
 }
 
-// Les regions citees d'un texte PowerShell : [{ from, to, value }] ou `from`
-// et `to` bornent le CONTENU (hors guillemets). Un alias de cmdlet lu DANS
-// un litteral plus long n'est pas une commande : le libelle
-// `'--- parent dir of RSM env:'` contient `dir` (alias de Get-ChildItem) ;
-// pris pour un verbe, il rendait le lecteur `Env:` et le libelle etait
-// refuse a tort (#5912, mesure po-2024 du 01/01). Un litteral dont le
-// contenu EST le nom du cmdlet reste un nom de commande (`"Get-ChildItem"
-// Env:`) : la comparaison est faite sur le contenu ENTIER, pas sur le
-// fragment trouve.
-function psQuotedRegions(text) {
-  const out = [];
-  const n = text.length;
-  let i = 0;
-  while (i < n) {
-    const c = text[i];
-    if (c !== "'" && c !== '"') { i += 1; continue; }
-    let j = i + 1;
-    while (j < n) {
-      if (text[j] === c) {
-        if (c === "'" && text[j + 1] === "'") { j += 2; continue; }
-        break;
-      }
-      if (c === '"' && text[j] === "`") { j += 2; continue; }
-      j += 1;
+// #5912 (volet `env-label`, revue ai-01 du 02/01, rx#6124) : le verbe d'une
+// chaine AFFICHEE n'est pas une commande -- rien de son contenu n'execute.
+// La chaine s'affiche quand elle est l'ARGUMENT d'une commande d'affichage
+// (`displayCallStatement`, #5331) ou quand l'ENONCE est fait du litteral SEUL
+// (il s'affiche, comme `Write-Output` le ferait : `bareLiteralStatement`).
+// La regle est decidee par la POSITION de la chaine, jamais par le fait
+// qu'elle soit citee : une chaine donnee a `iex`, a `[scriptblock]::Create`,
+// a `Start-Process`, une sous-expression `$( … )` dans des guillemets
+// doubles, un nom de commande cite avec son module -- tout cela reste du
+// CODE, donc refuse (mesure ai-01 du 02/01, 24 formes des deux cotes).
+// Bornes :
+//   - le verbe doit etre le PREMIER MOT du contenu : une chaine dont le
+//     contenu commence par un verbe PEUT etre un corps de commande
+//     (`iex 'dir env:'`) -- elle reste donc refusee, meme affichee ;
+//   - le verbe ne doit pas etre dans une sous-expression (`$( … )` est du
+//     code) ;
+//   - la chaine doit etre au niveau du CODE (une seule cadre la contient).
+function psEnvVerbIsInert(text, at, frames, bad) {
+  if (!frames) return false;
+  let str = null;
+  let depth = 0;
+  for (let k = 0; k < frames.length; k += 1) {
+    const f = frames[k];
+    if (f.start > at) break;
+    if (f.end >= at) {
+      depth += 1;
+      str = f;
     }
-    const end = j < n ? j : n;
-    out.push({ from: i + 1, to: end, value: text.slice(i + 1, end) });
-    i = end + 1;
   }
-  return out;
-}
-
-// La region citee qui contient `index`, null si l'index est hors litteral.
-function psQuotedRegionAt(regions, index) {
-  for (const r of regions) {
-    if (index >= r.from && index < r.to) return r;
-    if (r.from > index) break;
-  }
-  return null;
+  // une seule cadre contient le verbe : la chaine est au niveau du CODE
+  if (depth !== 1 || !str) return false;
+  if (str.kind === "code" || !str.closed) return false;
+  if (at <= str.start || at >= str.end) return false;
+  // le verbe est-il le PREMIER MOT du contenu ?
+  if (/^\s*$/.test(text.slice(str.start + 1, at))) return false;
+  if (displayCallStatement(text, str, frames, bad, at)) return true;
+  return bareLiteralStatement(text, str, frames, at);
 }
 
 const PS_ENV_CMDLET_RE = /\b(Get-ItemPropertyValue|Get-ItemProperty|Get-ChildItem|Get-Item|Get-Content|gci|gp|gi|gc|cat|type|dir|ls)\b/gi;
@@ -4728,23 +4754,27 @@ function psProjectGhToken(text, reads, replacement) {
 // Sous l'outil PowerShell seulement : `$env:NOM`, `[Environment]::Get…`, et les
 // verbes d'objet (Get-ItemProperty, Get-Item, Get-ChildItem, gci, gp, gi, dir,
 // ls) lus avec le lexer PowerShell (antislash litteral).
-function scanPsEnvText(source) {
+// `frames` : les cadres de citation du texte de l'appelant (memes
+// positions que `text` : `psBlankComments` blanchit les commentaires sans
+// changer la longueur). `null` sur une projection : la regle d'affichage
+// n'y est pas applicable, le verbe y reste une lecture (fail closed).
+function scanPsEnvText(source, frames) {
   const text = psBlankComments(source);
   // #6035 : les lectures du jeton gh, relues comme la lecture nommee canonique.
   const ghReads = psGhTokenReads(text);
   if (ghReads.length) {
-    const asRead = scanPsEnvText(psProjectGhToken(text, ghReads, "$env:GH_TOKEN"));
+    const asRead = scanPsEnvText(psProjectGhToken(text, ghReads, "$env:GH_TOKEN"), null);
     if (!asRead.hit) return asRead;
-    const without = scanPsEnvText(psProjectGhToken(text, ghReads, "$null"));
+    const without = scanPsEnvText(psProjectGhToken(text, ghReads, "$null"), null);
     return without.hit ? without : { hit: envHit("gh-token"), doubtful: false };
   }
   // #5912 (volet `git credential`) : meme projection pour une lecture de
   // credential git : la ligne `password=` sort comme le jeton de gh.
   const credReads = psGitCredentialReads(text);
   if (credReads.length) {
-    const asRead = scanPsEnvText(psProjectGhToken(text, credReads, "$env:GIT_CREDENTIAL_PASSWORD"));
+    const asRead = scanPsEnvText(psProjectGhToken(text, credReads, "$env:GIT_CREDENTIAL_PASSWORD"), null);
     if (!asRead.hit) return asRead;
-    const without = scanPsEnvText(psProjectGhToken(text, credReads, "$null"));
+    const without = scanPsEnvText(psProjectGhToken(text, credReads, "$null"), null);
     return without.hit ? without : { hit: envHit("git-credential"), doubtful: false };
   }
   let m;
@@ -4828,7 +4858,7 @@ function scanPsEnvText(source) {
   let budget = 4 * text.length + 65536;
   let sharedFacts = null;
   let reachable = null;
-  let quoted = null;
+  let prefixBad = null;
   const registryReachable = () => {
     if (reachable === null) reachable = envRegistryReachable(text);
     return reachable;
@@ -4836,12 +4866,17 @@ function scanPsEnvText(source) {
   while ((m = PS_ENV_CMDLET_RE.exec(text)) !== null) {
     const kind = PS_ENV_CMDLET_KIND[m[1].toLowerCase()];
     if (!kind) continue;
-    // Un alias lu DANS un litteral plus long n'est pas une commande (#5912) :
-    // le litteral ne commande pas la lecture du lecteur `Env:`. Un litteral
-    // dont le contenu est le nom du cmdlet reste un nom de commande.
-    if (quoted === null) quoted = psQuotedRegions(text);
-    const q = psQuotedRegionAt(quoted, m.index);
-    if (q !== null && q.value.trim().toLowerCase() !== m[0].toLowerCase()) continue;
+    // #5912 (volet `env-label`) : un verbe lu DANS une chaine AFFICHEE n'est
+    // pas une commande -- la chaine ne commande pas la lecture du lecteur
+    // `Env:`. La chaine s'affiche quand elle est l'argument d'une commande
+    // d'affichage ou quand l'enonce est fait du litteral SEUL ; elle est du
+    // CODE dans les autres cas (`iex`, `[scriptblock]::Create`,
+    // `Start-Process`, `$( … )`, nom de commande cite avec son module) et le
+    // verbe y reste une lecture.
+    if (frames) {
+      if (!prefixBad) prefixBad = prefixGroupMap(text, frames);
+      if (psEnvVerbIsInert(text, m.index, frames, prefixBad)) continue;
+    }
     const from = m.index + m[0].length;
     let namesOnly = false;
     let regEnd = from;
@@ -7975,10 +8010,10 @@ function scanHostEnvProgram(text, tool, d) {
 }
 
 // #5912 : orchestrateur, appele par scanCommandText apres scanDotNetReads.
-function scanEnvDump(text, tool, d) {
+function scanEnvDump(text, tool, d, frames) {
   let doubtful = false;
   if (tool === "PowerShell") {
-    const ps = scanPsEnvText(text);
+    const ps = scanPsEnvText(text, frames);
     if (ps.hit) return { hit: ps.hit, doubtful: false };
     if (ps.doubtful) doubtful = true;
   }
@@ -13198,7 +13233,7 @@ function scanCommandText(text, tool, depth) {
   // processus -- `Get-ItemProperty HKCU:\Environment`, `gci Env:`, `reg query`,
   // `env` / `printenv` nus. Les noms seuls passent, une lecture nommee sans
   // nom de secret passe, une valeur de nom ressemblant a un secret est refusee.
-  const envdump = scanEnvDump(text, tool, d);
+  const envdump = scanEnvDump(text, tool, d, frames);
   if (envdump.hit) return { hit: envdump.hit, doubtful: false };
   if (envdump.doubtful) doubtful = true;
   // #5511 : famille docker/podman -- `inspect` sans format ou qui atteint

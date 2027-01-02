@@ -8958,12 +8958,32 @@ check(
 // A garder refuse (un test chacun, comme demande par ai-01) : l'operande
 // cite `Env:`, l'operande cite dynamique, le joker cite, et la lecture
 // AFFICHEE d'une variable au nom de secret.
+// #5912 (volet `env-label`, revue ai-01 du 02/01, rx#6124) : un litteral
+// AFFICHE n'est pas une commande ; un litteral qui est du CODE reste refuse.
+// Les 11 formes reelles sont refusees sur `main` et le restent (mesure
+// ai-01 du 02/01, 24 formes des deux cotes) ; le libelle passe.
 const D5912_LABEL_DENY = [
   ["operande cite 'Env:'", "Get-ChildItem 'Env:'"],
   ["operande cite dynamique \"Env:$n\"", 'Get-ChildItem "Env:$n"'],
   ["operande cite joker 'Env:*'", "Get-ChildItem 'Env:*'"],
   ["lecture affichee d'une variable au nom de secret", "Write-Host $env:GITHUB_TOKEN"],
   ["nom de commande cite", '"Get-ChildItem" Env:'],
+  // --- les 11 formes reelles (revue ai-01 du 02/01) ---
+  ["sous-expression dans des guillemets doubles", '"$(dir env:)"'],
+  ["sous-expression dans un puits d'affichage", 'Write-Host "all: $(gci env: | Out-String)"'],
+  ["chaine donnee a iex", "iex 'dir env:'"],
+  ["chaine donnee a Invoke-Expression", 'Invoke-Expression "gci env:"'],
+  ["chaine pipelinee vers iex", "'dir env:' | iex"],
+  ["chaine donnee a [scriptblock]::Create", "& ([scriptblock]::Create('dir env:'))"],
+  ["chaine donnee a [scriptblock]::Create (icm)", 'icm ([scriptblock]::Create("gci env:"))'],
+  ["chaine rangee puis executee", "$c = 'dir env:'; iex $c"],
+  ["chaine donnee a Start-Process", "Start-Process powershell -ArgumentList '-c','dir env:'"],
+  ["nom de commande cite avec son module", "& 'Microsoft.PowerShell.Management\\Get-ChildItem' env:"],
+  ["apostrophe echappee hors chaine", "Write-Host l`'ordre; dir env:"],
+  // --- le verbe est le PREMIER MOT du contenu : la chaine peut etre un corps
+  //     de commande, elle n'est donc pas levee ---
+  ["verbe premier mot : ls", "'ls env:'"],
+  ["verbe premier mot : dir", "'dir env:'"],
 ];
 for (const [name, command] of D5912_LABEL_DENY) {
   deny("#5912 libelle : refuse " + name, "PowerShell", { command });
@@ -8971,14 +8991,23 @@ for (const [name, command] of D5912_LABEL_DENY) {
 const D5912_LABEL_PASS = [
   ["libelle seul", "'--- parent dir of RSM env:'"],
   ["libelle dans un puits d'affichage", "Write-Host '--- parent dir of RSM env:'"],
+  ["libelle suivi d'un point-virgule", "'--- parent dir of RSM env:'; Get-Date"],
   ["libelle sans env:", "'--- env-like files in RSM dir (names, size, time only):'"],
-  ["libelle contenant l'alias ls", "'ls env:'"],
-  ["libelle contenant l'alias dir", "'dir env:'"],
-  ["libelle contenant l'alias gc", "'gc env:'"],
+  ["libelle contenant l'alias ls (pas premier mot)", "'--- ls env:'"],
+  ["libelle contenant l'alias dir (pas premier mot)", "'--- dir env:'"],
+  ["libelle contenant l'alias gc (pas premier mot)", "'--- gc env:'"],
 ];
 for (const [name, command] of D5912_LABEL_PASS) {
   pass("#5912 libelle : passe " + name, "PowerShell", { command });
 }
+// NOTE : `'gc env:'` n'est PAS refuse, et ne l'est pas plus sur cette tete
+// qu'il ne l'etait sur `main` (mesure du 02/01, vrai hook) : la famille
+// « contenu » (`gc`, `Get-Content`, `type`, `cat`) n'est pas, dans le modele
+// de la garde, un lecteur du lecteur `Env:` nu (la mesure du garde note que
+// `Env:` nu echoue dans le shell) -- c'est la famille « enfants » (`dir`,
+// `ls`, `gci`) qui lit le lecteur. Etendre la famille « contenu » changerait
+// aussi la forme AU NIVEAU CODE (`gc env:`) : c'est une decision de la revue,
+// pas de ce volet.
 
 const D5912_SH = [
   ["reg query cle citee", "reg query 'HKCU" + BS + "Environment'"],
