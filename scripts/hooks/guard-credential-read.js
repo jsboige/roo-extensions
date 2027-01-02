@@ -13474,9 +13474,18 @@ const SECRET_SHAPE_RE = new RegExp(
   "^(?:.*(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|xox[baprs]-[A-Za-z0-9-]{8,}|AKIA[0-9A-Z]{12,}|eyJ[A-Za-z0-9_-]{10,})|[A-Fa-f0-9]{24,}|[A-Za-z0-9+/_-]{24,})$"
 );
 const VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+// Un nom de variable long est fait de mots en majuscules separes par `_`
+// (`EMBEDDING_API_BASE_URL_FALLBACK`) : le bloc de 24+ caracteres ci-dessus le
+// prenait pour un jeton. Chaque mot reste borne, et une seule minuscule suffit a
+// le laisser masque.
+const WORDS_NAME_RE = /^[A-Z]{1,20}[0-9]{0,4}[A-Z]{0,10}(?:_(?:[A-Z]{1,20}[0-9]{0,4}[A-Z]{0,10}|[0-9]{1,4}[A-Z]{0,10}))+$/;
+
+function tokenShaped(name) {
+  return SECRET_SHAPE_RE.test(name) && !WORDS_NAME_RE.test(name);
+}
 
 function printableName(name) {
-  return NAME_RE.test(name) && !SECRET_SHAPE_RE.test(name);
+  return NAME_RE.test(name) && !tokenShaped(name);
 }
 
 function expandHome(p) {
@@ -13594,7 +13603,7 @@ function runProjection(file) {
   const safe = [];
   let dropped = 0;
   for (const name of names.slice(0, PROJECTION_LINES)) {
-    if (SECRET_SHAPE_RE.test(name)) dropped += 1;
+    if (tokenShaped(name)) dropped += 1;
     else safe.push(name);
   }
   process.stdout.write(safe.join("\n") + (safe.length ? "\n" : "") + "# " + safe.length + " nom(s), " + (elided + dropped) + " non imprimable(s), aucune valeur affichee\n");

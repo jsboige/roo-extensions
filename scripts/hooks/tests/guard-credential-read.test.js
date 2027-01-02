@@ -2493,6 +2493,23 @@ check("  ... les noms sont la", /API_KEY/.test(p6.stdout) && /OTHER/.test(p6.std
 check("  ... une ligne du bloc multi-lignes n'est pas un nom", !/DANS_LE_BLOC/.test(p6.stdout), p6.stdout);
 check("  ... un nom non identifiant est compte (l'autre forme n'est pas reconnue, ni imprimee)", /1 non imprimable/.test(p6.stdout), p6.stdout);
 
+// 6 bis. Un nom de variable long est un nom, pas un jeton : 20 noms sur 30
+// etaient caches dans le `.env` d'un hub (myia-ai-01:claudish, 01/01/2027).
+const LONG_NAMES = ["CLAUDE_CODE_AUTO_COMPACT_WINDOW", "ANTHROPIC_DEFAULT_OPUS_MODEL", "QWEN3VL_RERANKER_API_BASE_URL", "ROOSYNC_STORE_PORT_5433_BACKUP"];
+// Ce qui reste masque : un jeton sans `_`, en casse melangee, ou un mot sans fin.
+const TOKEN_KEYS = ["SENTINELSENTINELSENTINEL", "sentinel_MixedCaseSentinelName", "KEY_SENTINELSENTINELSENTINELSENTINEL", "AKIASENTINELKEYS"];
+const d2 = writeFixture("long-names.env", LONG_NAMES.concat(TOKEN_KEYS).map((n) => n + "=" + SENTINELS[0]).join("\n") + "\n");
+const p6b = project(d2);
+check("projection dotenv, noms longs : exit 0", p6b.code === 0, p6b.stderr);
+noSentinel("noms longs", p6b);
+for (const n of LONG_NAMES) check("  ... " + n + " est imprime", p6b.stdout.split("\n").includes(n), p6b.stdout);
+for (const n of TOKEN_KEYS) check("  ... une cle en forme de jeton reste masquee (" + n.slice(0, 6) + "…)", !p6b.stdout.includes(n), p6b.stdout);
+check("  ... et elle est comptee", new RegExp("# " + LONG_NAMES.length + " nom\\(s\\), " + TOKEN_KEYS.length + " non imprimable").test(p6b.stdout), p6b.stdout);
+const j5 = writeFixture("long-names.json", JSON.stringify({ env: Object.fromEntries(LONG_NAMES.concat(TOKEN_KEYS).map((n) => [n, SENTINELS[0]])) }));
+const p6c = project(j5);
+noSentinel("noms longs JSON", p6c);
+check("  ... les noms longs sortent aussi d'un JSON", LONG_NAMES.every((n) => p6c.stdout.includes("env." + n)) && !TOKEN_KEYS.some((n) => p6c.stdout.includes(n)), p6c.stdout);
+
 // 7. Fichier absent : exit 1, message sans contenu.
 const p7 = project(path.join(TMP, "absent.env"));
 check("projection d'un absent : exit 1", p7.code === 1 && p7.stdout === "");
