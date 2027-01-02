@@ -398,6 +398,59 @@ class OrganTestCase(unittest.TestCase):
                 self.assertNotIn(ALPHA, target.read_text())
         self.assertNotIn("note5555", whole.read_text())
 
+    def test_a_short_cut_form_is_not_read_as_a_short_value(self):
+        # rx (02/01/2027) : `NOM=ab#<valeur>` — le chargeur peut tronquer la valeur
+        # au `#`. La forme coupee (« ab ») est trop courte pour etre masquee seule,
+        # mais le secret n'est pas trop court : la note doit le dire, pas accuser
+        # la valeur entiere — qui, elle, est masquee.
+        self.write(self.keyring, f"DEMO_KEY_ALPHA=ab#{ALPHA}\n")
+        target = self.write(self.corpus / "trace.log", f"cle ab#{ALPHA} fin\n")
+        code, out, err = self.run_organ("--secrets-file", self.keyring, target)
+        self.assertEqual(code, 0, err)
+        self.assertIn("DEMO_KEY_ALPHA : forme derivee trop courte (< 8), non masquee", out)
+        self.assertIn("la valeur entiere est masquee", out)
+        self.assertNotIn("DEMO_KEY_ALPHA : valeur trop courte", out)
+        self.assertIn("[DRY-RUN]", out)
+
+    def test_naming_a_value_with_a_short_cut_form_does_not_stop_the_gesture(self):
+        # Avant la correction, la forme coupee trop courte passait par
+        # `offer_secret` en mode explicite : ConfigError, exit 1 — nommer la
+        # variable empechait le geste alors que la valeur entiere etait
+        # parfaitement masquable.
+        whole = f"ab#{ALPHA}"
+        self.write(self.keyring, f"DEMO_KEY_ALPHA={whole}\n")
+        target = self.write(self.corpus / "trace.log", f"cle {whole} fin\n")
+        code, out, err, manifest = self.apply(target, more=["--names", "DEMO_KEY_ALPHA"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("DEMO_KEY_ALPHA : forme derivee trop courte (< 8), non masquee", out)
+        self.assertNotIn(ALPHA, target.read_text(encoding="utf-8"))
+        self.assertEqual(self.entry(manifest, target)["status"], "redacted")
+
+    def test_a_short_value_is_still_refused_and_says_so(self):
+        # La valeur ENTIERE trop courte garde sa note « valeur trop courte » : la
+        # distinction ne concerne que les formes coupees d'un `#`.
+        self.write(self.keyring, KEYRING + "DEMO_TOKEN_TINY=ab#cd\n")
+        target = self.write(self.corpus / "trace.log", "cle ab#cd fin\n")
+        code, out, err = self.run_organ("--secrets-file", self.keyring, target)
+        self.assertEqual(code, 0, err)
+        self.assertIn("DEMO_TOKEN_TINY : valeur trop courte (< 8), non masquee", out)
+        self.assertIn("DEMO_TOKEN_TINY : forme derivee trop courte (< 8), non masquee", out)
+        self.assertIn("n'est pas masquee non plus", out)
+        # la valeur entiere n'est pas masquee : le dry-run ne touche pas au fichier
+        self.assertIn("cle ab#cd fin", target.read_text(encoding="utf-8"))
+
+    def test_the_whole_value_is_masked_when_its_cut_form_is_short(self):
+        whole = f"ab#{ALPHA}"
+        self.write(self.keyring, f"DEMO_KEY_ALPHA={whole}\n")
+        target = self.write(self.corpus / "trace.log", f"cle {whole} fin\n")
+        code, out, err, manifest = self.apply(target)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.entry(manifest, target)["status"], "redacted")
+        self.assertEqual(self.entry(manifest, target)["occurrences"], {"DEMO_KEY_ALPHA": 1})
+        text = target.read_text(encoding="utf-8")
+        self.assertNotIn(ALPHA, text)  # la queue de la valeur part avec elle
+        self.assertIn("cle [REDACTED:DEMO_KEY_ALPHA] fin", text)
+
     def test_bare_repository_is_refused(self):
         # po-2023 (rx#5183, 09/12) : un depot nu n'a pas d'entree `.git` ;
         # `--show-toplevel` y echoue, il etait lu « hors depot » et sa config
@@ -2432,6 +2485,16 @@ class StreamPathTests(unittest.TestCase):
                                    ("C", "x#y"), ("C", "x"), ("D", "#dans la citation"),
                                    ("E", "#tout")])
         self.assertEqual((skipped, ambiguous), (0, ["A", "C"]))
+
+    def test_parse_env_file_reports_derived_forms(self):
+        # Une forme COUPEE (la valeur avant un `#` non cite) n'est pas une valeur
+        # a part entiere : elle est declaree comme telle, pour que l'appelant
+        # sache qu'une forme trop courte ne dit rien du secret lui-meme.
+        derived = []
+        entries, skipped = rlt.parse_env_file("A=x#y\nB=z\n", None, derived)
+        self.assertEqual(entries, [("A", "x#y"), ("A", "x"), ("B", "z")])
+        self.assertEqual(derived, [("A", "x#y", "x")])
+        self.assertEqual(skipped, 0)
 
     def test_is_live_key_file(self):
         tmp = Path(self.tmp.name)
