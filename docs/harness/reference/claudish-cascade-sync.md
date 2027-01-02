@@ -82,7 +82,7 @@ démarrage (`grep` ne garde que la ligne qui compte).
 | Action | Effet |
 |---|---|
 | `collect` | Lit le RUNNING (ou le `.env`) et **projette** sur les clés allow-listées. Rejette si le conteneur est illisible plutôt que de rendre un payload vide. |
-| `publish` | Écrit un canon **versionné et immuable** (hash + provenance) dans `<store>/claudish-cascade/`. Refuse un payload invalide. Même version + contenu différent = refus. |
+| `publish` | Écrit un canon **versionné et immuable** (hash + provenance) dans `<store>/claudish-cascade/`. Refuse un payload invalide. Même version + contenu différent = refus ; même version + même contenu = **confirmation** de la tête (§ Couverture). |
 | `compare` | INTENDED vs WRITTEN/RUNNING, **valeurs concrètes**, avec états de couverture. |
 | `apply` | Écrit le canon dans le `.env` **local** : `dry_run`, `backup`, rollback, `exempted_keys`. Ne touche jamais le conteneur. |
 | `confirm` | Relecture **live** du conteneur. Un hash revendiqué ne compte **jamais**. |
@@ -112,6 +112,13 @@ L'instrument de PR2 distingue en outre `missing` (lecture impossible) et `empty`
 `invalid` (canon illisible) et de `stale` (lecture datée trop ancienne). **La fraîcheur est
 fail-closed** : un horodatage illisible ou une date dans le futur rendent la lecture `invalid` —
 elle n'est jamais lue « fraîche par défaut ».
+
+**Un canon stable se confirme, il ne s'excuse pas (#6119).** L'âge du canon part de sa dernière
+confirmation (`canon.verified_at`), à défaut de sa publication. Passé 24 h il est `stale`, même sans
+changement : relire la cascade du hub, puis la republier sous la **même version**. Contenu identique →
+aucune version créée, `verifiedAt` posé sur la tête ; contenu différent → refus, donc nouvelle version.
+Ne pas élargir `max_age_ms` à la place : cela retire la garde. `verifiedAt: null` au retour = la version
+republiée n'est plus la tête, rien n'a été confirmé.
 
 ---
 
